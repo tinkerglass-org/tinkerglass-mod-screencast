@@ -26,6 +26,8 @@
   let info = $state<Info | null>(null);
   let starting = $state(false);
   let note = $state("");
+  let discovering = $state(false);
+  let foundEndpoint = $state("");
   let canvas: HTMLCanvasElement | undefined = $state();
   const health = new Health(true);
   let snap = $state<Snapshot | null>(null);
@@ -102,6 +104,19 @@
     }
   }
   const stop = () => cast?.stop("stopped");
+  async function discoverOnWifi() {
+    if (!client.host || discovering) return;
+    discovering = true;
+    foundEndpoint = "";
+    try {
+      const res = (await client.host.call("discover")) as { endpoint?: { host: string; port: number } | null };
+      foundEndpoint = res.endpoint ? `${res.endpoint.host}:${res.endpoint.port}` : "no bridge found on the network";
+    } catch (e) {
+      foundEndpoint = e instanceof Error ? e.message : String(e);
+    } finally {
+      discovering = false;
+    }
+  }
   const pick = (f: Format) => { format = f; try { localStorage.setItem(FORMAT_KEY, f); } catch { /* not kept */ } };
   onDestroy(() => { destroyed = true; clearInterval(tick); pending?.abort(); void cast?.stop("page left"); player?.close(); });
 </script>
@@ -151,6 +166,12 @@
   <canvas bind:this={canvas} class:hidden={!cast} aria-label="The goggles' video"></canvas>
   {#if format === "h264" && !h264Ok && !cast}<div class="small muted">{H264_UNSUPPORTED}</div>{/if}
   {#if note}<div class="small muted" role="status">{note}</div>{/if}
+  {#if client.host}
+    <div class="row small">
+      <button onclick={discoverOnWifi} disabled={discovering}>{discovering ? "Searching…" : "Discover on Wi-Fi"}</button>
+      {#if foundEndpoint}<span class="muted mono">{foundEndpoint}</span>{/if}
+    </div>
+  {/if}
 </div>
 <Listeners {client} />
 

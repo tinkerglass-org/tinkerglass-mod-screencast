@@ -109,5 +109,10 @@
   },
   "web": {
     "panel": "web/Panel.svelte"
+  },
+  "host": {
+    "module": {
+      "file": "tinkerglass-host.mjs"
+    }
   }
 }
