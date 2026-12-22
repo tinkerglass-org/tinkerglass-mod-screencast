@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Device } from "#tg/core/device.ts";
 import { serveNetwork, stopServing } from "../host/serve.ts";
-import { cli } from "../host/index.ts";
 
+/** Goggles that take a launch request at once and then behave as `after` says. */
 function fake(opts: { log: { id: string; text: string }; locked?: boolean; after: (line: string, state: { log: { id: string; text: string }; locked: boolean }) => void }) {
   const state = { log: opts.log, locked: opts.locked ?? false };
   const requests: string[] = [];
@@ -40,19 +40,29 @@ test("--serve throws the bridge's reason when the network has no link", async ()
   await assert.rejects(serveNetwork(dev, () => {}, 2000), /the network mod has no link to give/);
 });
 
+test("--serve does not take an old bridge's log for the answer and times out with the tail", async () => {
+  const { dev } = fake({ log: { id: "10", text: "5 listening on 10.0.0.1 TCP 1\n" }, after: () => {} });
+  await assert.rejects(serveNetwork(dev, () => {}, 600), /did not start listening/);
+});
+
+test("--serve throws at once the reason a launch appended to the running bridge's log", async () => {
+  const { dev } = fake({ log: old, after: (_l, s) => { s.log = { id: "10", text: `${old.text}6 not serving: the running Screen Cast bridge does not exit\n` }; } });
+  const t0 = Date.now();
+  await assert.rejects(serveNetwork(dev, () => {}, 5000), /^Error: the running Screen Cast bridge does not exit$/);
+  assert.ok(Date.now() - t0 < 2000);
+});
+
+test("--serve refuses a bridge that chose USB (one that predates --network)", async () => {
+  const { dev } = fake({ log: old, after: (_l, s) => { s.log = { id: "13", text: "1 mode usb (asked)\n" }; } });
+  await assert.rejects(serveNetwork(dev, () => {}, 2000), /does not know --network/);
+});
+
 test("--stop waits for the bridge's lock to go, and says so when none held it", async () => {
   const running = fake({ log: old, locked: true, after: (l, s) => { if (l === "screencast --stop") setTimeout(() => { s.locked = false; }, 300); } });
   assert.equal(await stopServing(running.dev, 3000), true);
   assert.deepEqual(running.requests, ["screencast --stop"]);
   const none = fake({ log: old, after: () => {} });
   assert.equal(await stopServing(none.dev, 3000), false);
-});
-
-test("cli --serve and --stop validate flags", async () => {
-  const ctx = { modId: "screencast", version: "0.5.0", cacheDir: "/tmp", log() {} };
-  await assert.rejects(cli(["--serve", "--stop"], ctx), /not both/);
-  await assert.rejects(cli(["--serve", "--discover"], ctx), /--serve takes only --adb\/--serial \(got --discover\)/);
-  await assert.rejects(cli(["--stop", "--out=x"], ctx), /--stop takes only --adb\/--serial/);
-  await assert.rejects(cli(["--serve=yes"], ctx), /takes no value/);
-  await assert.rejects(cli(["--serve", "x"], ctx), /unexpected screencast argument: x/);
+  const stuck = fake({ log: old, locked: true, after: () => {} });
+  await assert.rejects(stopServing(stuck.dev, 500), /did not stop/);
 });

@@ -1,4 +1,4 @@
-// One Screen Cast session, shared by the panel and `tg screencast`: start the bridge through the
+// One Screen Cast session, shared by the panel and `tg run screencast`: start the bridge through the
 // link and read its link stream, or talk to a bridge over a network pipe.
 import { device, devPath } from "#core/contract.ts";
 import type { ControlLink, Pipe } from "#core/link.ts";

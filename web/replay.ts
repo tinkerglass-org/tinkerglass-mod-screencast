@@ -1,4 +1,4 @@
-// A recorded liveview stream (an Annex-B H.264 file, e.g. from `tg screencast --out`) played as
+// A recorded liveview stream (an Annex-B H.264 file, e.g. from `tg run screencast --out`) played as
 // the bridge would play it: INFO for the HELO's nonce, FRAM records at a steady rate, a STAT a
 // second, PONG for each PING. For the web app's demo page and the host tests; no goggles.
 import type { Pipe } from "#core/link.ts";

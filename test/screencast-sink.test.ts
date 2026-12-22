@@ -1,3 +1,5 @@
+// What `tg screencast` does with its output when the session ends: nothing is left unwritten,
+// and a sink that broke is reported.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { closeSync, constants, mkdtempSync, openSync, readFileSync, writeFileSync } from "node:fs";
@@ -42,8 +44,10 @@ test("a missing ffplay is a failure, not a normal stop", async () => {
   assert.deepEqual(stops, []);
 });
 
+/** The fake players are shell scripts found through a `:`-separated PATH: POSIX only. */
 const posix = { skip: process.platform === "win32" };
 
+/** An `ffplay` on PATH that runs `body` (sh) instead of the player. */
 function fakePlayer(body: string): string {
   const dir = mkdtempSync(join(tmpdir(), "tg-ffplay-"));
   writeFileSync(join(dir, "ffplay"), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
@@ -71,6 +75,7 @@ test("a player that fails (no display) is a failure", posix, async () => {
 
 test("a player closed by the user is a normal stop", posix, async () => {
   await withPlayer("exit 0", async (sink, fails, stops) => {
+    // the player has to be gone before the sink closes; a loaded machine takes longer than a fixed wait
     for (let i = 0; i < 100 && !stops.length && !fails.length; i++) await new Promise((ok) => setTimeout(ok, 50));
     await sink.close();
     assert.deepEqual(fails, []);
@@ -101,6 +106,7 @@ test("a player that fails while it plays what was left is a failure", posix, asy
 });
 
 test("a recording not written out in time is a failure, not a clean end", posix, async () => {
+  // a FIFO nobody reads: the file's open, and so its flush, cannot finish
   const fifo = join(mkdtempSync(join(tmpdir(), "tg-sink-")), "out.h264");
   execFileSync("mkfifo", [fifo]);
   const fails: string[] = [];
@@ -109,7 +115,7 @@ test("a recording not written out in time is a failure, not a clean end", posix,
   await sink.close();
   assert.equal(fails.length, 1);
   assert.match(fails[0], /not written out/);
-  const reader = openSync(fifo, constants.O_RDONLY | constants.O_NONBLOCK);
+  const reader = openSync(fifo, constants.O_RDONLY | constants.O_NONBLOCK);   // lets the pending open finish
   await finished(sink.stream).catch(() => {});
   closeSync(reader);
 });

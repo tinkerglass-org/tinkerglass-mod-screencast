@@ -5,7 +5,7 @@ import type { AccessUnit } from "./h264.ts";
 export const canDecodeH264 = () => typeof VideoDecoder !== "undefined" && typeof EncodedVideoChunk !== "undefined";
 
 export const H264_UNSUPPORTED =
-  "This browser has no WebCodecs video decoder, so it cannot show the H.264 liveview. Use another browser (Chrome, Edge), or tg screencast --source=liveview.";
+  "This browser has no WebCodecs video decoder, so it cannot show the H.264 liveview. Use another browser (Chrome, Edge), or tg run screencast --source=liveview.";
 
 const MAX_QUEUE = 6;        // decoded-but-unshown frames allowed before the player skips ahead to the next key frame
 
@@ -40,7 +40,7 @@ export class H264Player {
   private async configure(codec: string) {
     const config: VideoDecoderConfig = { codec, optimizeForLatency: true };
     if (!(await VideoDecoder.isConfigSupported(config)).supported) {
-      this.fail(`This browser cannot decode H.264 ${codec}. Use another browser, or tg screencast --source=liveview.`);
+      this.fail(`This browser cannot decode H.264 ${codec}. Use another browser, or tg run screencast --source=liveview.`);
       return;
     }
     if (this.closed) return;

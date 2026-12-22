@@ -18,20 +18,23 @@ The drone's video on a PC, over USB or the network (Wi-Fi, through the Network m
 ## Use
 
 ```sh
-tg screencast                       # the liveview in an ffplay window (needs ffmpeg)
-tg screencast --source=drone        # the camera picture, no OSD, raw NV12 in ffplay
-tg screencast --source=drone --scale=1 --fps=10   # 1440x1080, what USB 2.0 carries of it
-tg screencast --source=drone --out=cam.nv12       # record; play with: ffplay -f rawvideo -pixel_format nv12 -video_size 720x540 cam.nv12
-tg screencast --tcp=7878            # serve 127.0.0.1:7878 to players (OBS, ffplay)
-tg screencast --out=lv.h264         # record; play with: ffplay -f h264 lv.h264
-tg screencast --stdout | ffmpeg -f h264 -i - -c copy lv.mp4
+tg run screencast                       # the liveview in an ffplay window (needs ffmpeg)
+tg run screencast --source=drone        # the camera picture, no OSD, raw NV12 in ffplay
+tg run screencast --source=drone --scale=1 --fps=10   # 1440x1080, what USB 2.0 carries of it
+tg run screencast --source=drone --out=cam.nv12       # record; play with: ffplay -f rawvideo -pixel_format nv12 -video_size 720x540 cam.nv12
+tg run screencast --tcp=7878            # serve 127.0.0.1:7878 to players (OBS, ffplay)
+tg run screencast --out=lv.h264         # record; play with: ffplay -f h264 lv.h264
+tg run screencast --stdout | ffmpeg -f h264 -i - -c copy lv.mp4
 ```
+
+`tg run` downloads this program from the mod's release the first time. Its other options are in
+`tg run screencast --help`.
 
 Or the Screen Cast panel in the web app (format "H.264 liveview", the default; "Drone camera"
 is shown with a canvas conversion of the NV12 frames). The liveview decodes with WebCodecs, so
 it needs a browser that has them, e.g. Chrome or Edge, and says so when it does not. Both start
 the bridge through the control link and read its link stream, so the mods must be running. The
-panel works over a USB link interface in the tinkerglass USB mode or over ADB; `tg screencast`
+panel works over a USB link interface in the tinkerglass USB mode or over ADB; `tg run screencast`
 needs the USB mode and takes the second link interface when it is free, leaving the first to the
 web app. On the goggles, More → tinkerglass → Mods → Screen Cast
 opens its page; OK on its **Screen Cast** switch starts the bridge too: a PC then has 30 s to connect.
@@ -47,7 +50,7 @@ INFO only after the first frame is in, so it carries the real size, and ends the
 "no video within 3 s" when neither channel delivers (drone off, no link).
 
 `--source=liveview` takes neither: the stream has the size and rate the goggles encode it at,
-and `tg screencast` refuses `--scale` and `--fps` with it. It is a
+and `tg run screencast` refuses `--scale` and `--fps` with it. It is a
 plain H.264 stream (High profile, IDR every 30 frames, SPS/PPS in front of every IDR), so any
 player takes it; the first frame the PC gets is an IDR frame. The PC sees no gap inside a GOP:
 when it reads too slowly the bridge drops what is queued and resumes at the next IDR frame
@@ -66,7 +69,7 @@ skipped, the decoder queue, and a latency estimate (the bridge's stamp to the pi
 page; the offset between the two clocks comes from PING/PONG round trips, the shortest one
 wins; the encoder's own delay and the display's are not included). The panel shows it with two
 sparklines and one of five states: connecting, waiting (for a key frame), live, stalled (no
-frame for 1 s), ended (with the reason). `tg screencast` prints the same as one line every 5 s.
+frame for 1 s), ended (with the reason). `tg run screencast` prints the same as one line every 5 s.
 The logic is [web/health.ts](web/health.ts), tested in `test/health.test.ts`; `test/cast.test.ts`
 runs a whole session against a recorded stream (`web/replay.ts`), which is also what the web
 app's `?demo=cast` plays (docs/dev.md).
@@ -85,7 +88,7 @@ them rather than a fake one.
 - **The bridge** connects only once a PC has said HELO and disconnects when the PC goes. Started
   for the link, it offers a stream (`tg_stream.h`, `run/screencast/stream.sock`) and serves the
   first PC that opens it (`StreamOpen "screencast"` on the client's connection: the web app's, or
-  the one `tg screencast` holds as a program of its own). A newer Screen Cast
+  the one `tg run screencast` holds as a program of its own). A newer Screen Cast
   bridge replaces an older one through `bridge.lock`: it signals the holder through a pidfd, only
   after checking that the lock's holder is a live process running the Screen Cast bridge binary.
   A bridge that cannot write its `ready` marker offers no stream and exits at once. PC Display
@@ -126,23 +129,24 @@ USB. Choosing the menu entry again stops the bridge (a watching PC gets DONE); t
 you to switch off. When the Network mod no longer holds that link (taken down, replaced, or
 given up to DJI's own Wi-Fi, which may keep the address), the bridge closes its listeners and
 ends the session. After 30 minutes without a casting PC or a discovery request on the link the
-bridge exits. A tap in the menu serves the network; a launch request (`tg screencast` without
+bridge exits. A tap in the menu serves the network; a launch request (`tg run screencast` without
 `--host` or `--discover`, the panel, `tg dev open`) starts the bridge for USB, replacing a running
 one, unless it carries an argument: `--network` serves the network link and fails, without falling
-back to USB, when the link is not up; `--stop` only stops a running bridge. `tg screencast --serve`
-and `--stop` send those requests over ADB, so a cast can be started and ended from a script:
+back to USB, when the link is not up; `--stop` only stops a running bridge. `tg run screencast --serve`
+and `--stop` send those requests over USB or ADB, so a cast can be started and ended from a script:
 
 ```sh
 tg network --mode=hotspot --ap_psk='a long passphrase'  # or --mode=join --ssid=home --psk='…'
 # on the goggles: More → tinkerglass → Mods → Network on, then Mods → Screen Cast on; on the PC:
-tg screencast --host=192.168.4.1                    # hotspot, once the PC has joined the hotspot
-tg screencast --discover                            # hotspot or join: finds the goggles
-tg screencast --serve                               # start the network cast from the PC (ADB), instead of the switch on its page
-tg screencast --stop                                # end it (a watching PC gets DONE; the link stays up)
+tg run screencast --host=192.168.4.1                    # hotspot, once the PC has joined the hotspot
+tg run screencast --discover                            # hotspot or join: finds the goggles
+tg run screencast --find                                # only print its address (the panel's "Discover on Wi-Fi" in the desktop app)
+tg run screencast --serve                               # start the network cast from the PC, instead of the switch on its page
+tg run screencast --stop                                # end it (a watching PC gets DONE; the link stays up)
 ```
 
 A web page cannot play the network stream (a browser opens no raw TCP or UDP connections):
-`tg screencast` receives it (ffplay, `--tcp` for OBS, `--out` to record); the panel's own viewer
+`tg run screencast` receives it (ffplay, `--tcp` for OBS, `--out` to record); the panel's own viewer
 always uses USB.
 
 Changing `port`, `discovery` or `discovery_port` while serving updates the listeners without

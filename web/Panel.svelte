@@ -105,12 +105,13 @@
   }
   const stop = () => cast?.stop("stopped");
   async function discoverOnWifi() {
-    if (!client.host || discovering) return;
+    if (!client.launchHost || discovering) return;
     discovering = true;
     foundEndpoint = "";
     try {
-      const res = (await client.host.call("discover")) as { endpoint?: { host: string; port: number } | null };
-      foundEndpoint = res.endpoint ? `${res.endpoint.host}:${res.endpoint.port}` : "no bridge found on the network";
+      const program = await client.launchHost(["--find"]);
+      const [found, log] = await Promise.all([program.stdout, program.stderr].map((s) => new Response(s).text()));
+      foundEndpoint = found.trim() || log.trim().split("\n").at(-1)!;
     } catch (e) {
       foundEndpoint = e instanceof Error ? e.message : String(e);
     } finally {
@@ -166,7 +167,7 @@
   <canvas bind:this={canvas} class:hidden={!cast} aria-label="The goggles' video"></canvas>
   {#if format === "h264" && !h264Ok && !cast}<div class="small muted">{H264_UNSUPPORTED}</div>{/if}
   {#if note}<div class="small muted" role="status">{note}</div>{/if}
-  {#if client.host}
+  {#if client.launchHost}
     <div class="row small">
       <button onclick={discoverOnWifi} disabled={discovering}>{discovering ? "Searching…" : "Discover on Wi-Fi"}</button>
       {#if foundEndpoint}<span class="muted mono">{foundEndpoint}</span>{/if}

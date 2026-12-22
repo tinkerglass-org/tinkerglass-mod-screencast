@@ -127,8 +127,8 @@ test("a pipe read that completes after stop cannot reach the viewer", async () =
 test("CLI: both host spellings record the frame; EOF without DONE fails after the sink drains", async () => {
   const dir = mkdtempSync(join(tmpdir(), "cast-cli-"));
   const file = join(dir, "output.h264");
-  const main = fileURLToPath(new URL("../../../host/cli/src/main.ts", import.meta.url));
-  const run = (...args: string[]) => promisify(execFile)(process.execPath, ["--import", "tsx", main, "screencast", "--json", `--out=${file}`, ...args], { timeout: 15000 });
+  const main = fileURLToPath(new URL("../host/index.ts", import.meta.url));
+  const run = (...args: string[]) => promisify(execFile)(process.execPath, ["--import", "tsx", main, `--out=${file}`, ...args], { timeout: 15000 });
   let complete = true;
   const server = createServer((s) => {
     let input = Buffer.alloc(0);
@@ -144,14 +144,17 @@ test("CLI: both host spellings record the frame; EOF without DONE fails after th
   try {
     await once(server, "listening");
     const host = `127.0.0.1:${(server.address() as AddressInfo).port}`;
-    assert.match((await run(`--host=${host}`)).stdout, /"ok":true/);
+    assert.match((await run(`--host=${host}`)).stderr, /screen cast ended: .*test ended/);
     assert.deepEqual(readFileSync(file), Buffer.from(keyUnit));
     complete = false;
     rmSync(file);
-    await assert.rejects(run(`--host=${host}`), { code: 1, stdout: /"ok":false.*network:/ });
+    await assert.rejects(run(`--host=${host}`), { code: 1, stderr: /network:/ });
     assert.deepEqual(readFileSync(file), Buffer.from(keyUnit));
-    await assert.rejects(run("--host"), { code: 1, stdout: /--host needs HOST/ });
-    await assert.rejects(run("--host", host), { code: 1, stdout: /--host needs HOST/ });
+    await assert.rejects(run("--host"), { code: 1, stderr: /--host.*argument missing/ });
+    complete = true;
+    rmSync(file);
+    await run("--host", host);
+    assert.deepEqual(readFileSync(file), Buffer.from(keyUnit));
   } finally { server.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 

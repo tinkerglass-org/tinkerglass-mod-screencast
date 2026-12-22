@@ -1,4 +1,5 @@
-// Screen Cast host session (moved out of tinkerglass core CLI into this mod's host module).
+// `tg run screencast`: a Screen Cast session (web/cast.ts) over USB or TCP, its
+// frames written to ffplay, stdout, a file or local TCP clients.
 import { spawn } from "node:child_process";
 import { createWriteStream } from "node:fs";
 import { connect, createServer, type Socket } from "node:net";
@@ -6,6 +7,7 @@ import { Writable } from "node:stream";
 import { finished } from "node:stream/promises";
 import { device } from "#tg/core/contract.ts";
 import { connectLink, ControlLink, Role, type Pipe } from "#tg/core/link.ts";
+import { openWindowsLinkPipe } from "#tg/cli/winusb-pipe.ts";
 import { discover, DISCOVERY_PORT, type Endpoint } from "./discover.ts";
 import { startCast, type Cast } from "../web/cast.ts";
 import { Health, healthLine } from "../web/health.ts";
@@ -17,18 +19,22 @@ export interface ScreencastOpts {
   sink: "ffplay" | "stdout" | "file" | "tcp";
   file?: string;
   port?: number;
+  /** the goggles' serial (USB iSerialNumber, the one adb shows) when more than one DJI device is attached */
   serial?: string;
   host?: string;
   discover?: boolean;
+  /** The goggles' `discovery_port` setting; DISCOVERY_PORT when unset. */
   discoveryPort?: number;
   log: (s: string) => void;
-  getUsbDevices?: () => Promise<USBDevice[]>;
-  openWindowsLinkPipe?: () => Promise<Pipe | null>;
 }
 
+const CLIENT = "tg screencast";
 const CONNECT_MS = 5000;
+/** Received bytes not yet read that pause the socket; it resumes at half. */
 const QUEUE_HIGH = 4 << 20;
+/** What a sink may hold unwritten before frames are dropped. */
 const BACKLOG_BYTES = 8 << 20;
+/** A local TCP client this far behind is dropped. */
 const CLIENT_BACKLOG_BYTES = 8 << 20;
 const HEALTH_EVERY_MS = 5000;
 
@@ -39,6 +45,7 @@ export function parseEndpoint(s: string): Endpoint {
   return { host: m[1], port };
 }
 
+/** A TCP connection as the byte pipe startCast reads and writes. */
 export function socketPipe(sock: Socket): Pipe {
   const queue: Uint8Array[] = [];
   let queued = 0;
@@ -115,21 +122,27 @@ function connectBridge(e: Endpoint): Promise<Socket> {
   });
 }
 
+/** The bridge over the network: at --host, or the first one that answers discovery. */
 async function openBridge(o: ScreencastOpts): Promise<Pipe> {
   const udp = o.discoveryPort ?? DISCOVERY_PORT;
   const e = o.host ? parseEndpoint(o.host) : await discover(o.log, udp);
-  if (!e) throw new Error(`no Screen Cast bridge answered discovery on UDP ${udp} (switch More → tinkerglass → Mods → Network on, switch Screen Cast on, and join the same network; a discovery_port other than ${DISCOVERY_PORT} needs --discovery-port)`);
+  if (!e) throw new Error(`no Screen Cast bridge answered discovery on UDP ${udp} (switch More → tinkerglass → Mods → Network on (tg network picks hotspot or join), switch Screen Cast on with the switch at the top of its page (More → tinkerglass → Mods → Screen Cast), and join the same network; a discovery_port other than ${DISCOVERY_PORT} needs --discovery-port)`);
   o.log(`connecting to ${e.host}:${e.port}`);
   return socketPipe(await connectBridge(e));
 }
 
+/** `close` resolves once what the sink was given has been written out (or it failed or was given up on). */
 export interface Sink { stream: Writable; close: () => Promise<void> }
 
+/** Every sink's flush is bounded: a client or player that stopped reading must not hold the exit.
+ *  False when the time ran out first (a rejection was reported where it happened). */
 const FLUSH_MS = 2000;
 const bounded = (p: Promise<unknown>) =>
   Promise.race([p.then(() => true, () => true), new Promise<boolean>((ok) => setTimeout(() => ok(false), FLUSH_MS).unref())]);
+/** A recording or stdout still unwritten at the deadline is truncated: a failed cast. */
 const UNWRITTEN = `not written out within ${FLUSH_MS / 1000} s, the output is incomplete`;
 
+/** How ffmpeg reads this stream. */
 function input(info: Info): string[] {
   if (info.pixfmt === PIXFMT.NV12) return ["-f", "rawvideo", "-pixel_format", "nv12", "-video_size", `${info.w}x${info.h}`, "-framerate", String(info.fps)];
   return ["-f", "h264", "-framerate", String(info.fps)];
@@ -181,6 +194,8 @@ export function makeSink(o: ScreencastOpts, info: Info, fail: (why: string) => v
     case "tcp":
       return tcpSink(o.port ?? 7878, info, o.log, fail);
     case "ffplay": {
+      // a live source: no probing delay, no buffering. -autoexit: the end of its input ends the player.
+      // Its own process group: Ctrl-C reaches tg, which drains the player before it ends it.
       const live = info.pixfmt === PIXFMT.H264 ? ["-fflags", "nobuffer", "-flags", "low_delay", "-probesize", "32768"] : [];
       const child = spawn("ffplay", ["-loglevel", "warning", "-autoexit", ...live, ...input(info), "-i", "-", "-window_title", `goggles ${info.w}x${info.h}`],
         { stdio: ["pipe", "inherit", "inherit"], detached: true });
@@ -188,6 +203,7 @@ export function makeSink(o: ScreencastOpts, info: Info, fail: (why: string) => v
       const exited = new Promise<void>((gone) => {
         child.on("error", (e) => { fail(`ffplay: ${e.message} (install ffmpeg, or use --out)`); gone(); });
         child.on("exit", (code, signal) => {
+          // a player that fails while it plays what was left is a failure too; only our own SIGTERM is not
           if (code === 0 && !closing) stopped("ffplay closed");
           else if (code !== 0 && !killed) fail(`ffplay ${code === null ? `killed by ${signal}` : `exited with ${code}`}`);
           gone();
@@ -207,6 +223,8 @@ export function makeSink(o: ScreencastOpts, info: Info, fail: (why: string) => v
   }
 }
 
+/** The goggles among the DJI devices: by serial when given; else the goggles by name, since an air
+ *  unit shares DJI's VID and usually enumerates first. */
 export function pickGoggles(devs: USBDevice[], serial?: string): USBDevice {
   const dji = devs.filter((d) => d.vendorId === device.usb.vid);
   if (serial !== undefined) {
@@ -219,47 +237,44 @@ export function pickGoggles(devs: USBDevice[], serial?: string): USBDevice {
   return d;
 }
 
-async function goggles(serial?: string, getUsbDevices?: () => Promise<USBDevice[]>): Promise<USBDevice> {
-  if (getUsbDevices) return pickGoggles(await getUsbDevices(), serial);
+async function goggles(serial?: string): Promise<USBDevice> {
   let mod: { WebUSB: new (o: { allowAllDevices: boolean }) => USB };
-  try { mod = await import("usb"); }
+  try { mod = await import("usb"); }    // native (libusb): loaded only when a cast starts
   catch { throw new Error("the 'usb' package is missing (pnpm install; on Linux it needs libusb)"); }
   return pickGoggles(await new mod.WebUSB({ allowAllDevices: true }).getDevices(), serial);
 }
 
+/** This program's one connection over USB, on the highest free link interface (the web app takes only the first); the
+ *  stream goes on it. */
+async function openUsb(serial?: string): Promise<{ link: ControlLink; close: () => Promise<void> }> {
+  if (process.platform === "win32" && serial === undefined) {     // libusb cannot open one interface of several there
+    const pipe = await openWindowsLinkPipe(true);
+    if (!pipe) throw new Error("no goggles in the tinkerglass USB mode on USB, or their link is in use");
+    const link = new ControlLink(pipe);
+    await link.hello(Role.CLI, CLIENT).catch(async (e) => { await pipe.close().catch(() => {}); throw e; });
+    return { link, close: () => link.close() };
+  }
+  const usb = await goggles(serial);
+  const link = await connectLink(usb, Role.CLI, CLIENT, { order: "last-first" }).catch(async (e) => { await usb.close().catch(() => {}); throw e; });
+  return { link, close: async () => { await link.close().catch(() => {}); await usb.close(); } };
+}
+
+/** Cast until the goggles end it or the user presses Ctrl-C. Resolves with why it ended. */
 export async function screencast(o: ScreencastOpts): Promise<string> {
   const networked = !!o.host || !!o.discover;
-  let link: ControlLink | undefined;
-  let usb: USBDevice | undefined;
-  if (!networked) {
-    if (process.platform === "win32" && o.openWindowsLinkPipe && !o.serial) {
-      const wp = await o.openWindowsLinkPipe().catch(() => null);
-      if (wp) {
-        const winLink = new ControlLink(wp);
-        try {
-          await winLink.hello(Role.CLI, "tg screencast");
-          link = winLink;
-        } catch {
-          await wp.close().catch(() => {});
-        }
-      }
-    }
-    if (!link) {
-      usb = await goggles(o.serial, o.getUsbDevices);
-      link = await connectLink(usb, Role.CLI, "tg screencast", { order: "last-first" }).catch(async (e) => { await usb?.close().catch(() => {}); throw e; });
-    }
-  }
+  const usb = networked ? undefined : await openUsb(o.serial);
   const pipe = networked ? await openBridge(o) : undefined;
   const health = new Health(false);
-  const out: { sink?: Sink } = {};
+  const out: { sink?: Sink } = {};       // made at the first frame, when its format is known
   let cast: Cast | undefined;
   let failure = "";
   const fail = (why: string) => { failure ||= why; void cast?.stop(failure); };
   const stopped = (why: string) => void cast?.stop(why);
+  // a sink this far behind drops frames (an H.264 stream resumes at a key frame) instead of buffering without bound
   let dropping = false;
   try {
     cast = await startCast({
-      link, pipe, want: o.want, onLog: o.log, health,
+      link: usb?.link, pipe, want: o.want, onLog: o.log, health,
       onFrame: (data, info, _pts, au) => {
         const s = (out.sink ??= makeSink(o, info, fail, stopped)).stream;
         if (dropping && s.writableLength <= BACKLOG_BYTES / 2 && (!au || au.key)) dropping = false;
@@ -268,7 +283,6 @@ export async function screencast(o: ScreencastOpts): Promise<string> {
       },
     });
   } catch (e) {
-    await link?.close().catch(() => {});
     await usb?.close().catch(() => {});
     await pipe?.close().catch(() => {});
     throw e;
@@ -278,6 +292,7 @@ export async function screencast(o: ScreencastOpts): Promise<string> {
   const { info } = running;
   o.log(info.pixfmt === PIXFMT.NV12 ? `casting the drone's picture, NV12 ${info.w}x${info.h} at up to ${info.fps} fps`
     : `casting the liveview stream, H.264 ${info.w}x${info.h}`);
+  // with --stdout the frames own stdout and the health lines would only add noise on stderr
   const report = o.sink === "stdout" ? undefined : setInterval(() => o.log(healthLine(health.snapshot())), HEALTH_EVERY_MS);
   const interrupt = () => void running.stop("stopped here");
   process.once("SIGINT", interrupt);
@@ -287,7 +302,6 @@ export async function screencast(o: ScreencastOpts): Promise<string> {
   process.off("SIGINT", interrupt);
   process.off("SIGTERM", interrupt);
   await out.sink?.close();
-  await link?.close().catch(() => {});
   await usb?.close().catch(() => {});
   if (running.failed()) failure ||= why;
   if (failure) throw new Error(failure);
