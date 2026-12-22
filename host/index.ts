@@ -1,6 +1,7 @@
 // Single-file ESM host module entry point for Screen Cast (`tinkerglass-host.mjs`).
 // Exports `cli()` for `tg screencast ...` and `rpc` methods for the desktop web panel.
 import { device } from "#tg/core/contract.ts";
+import type { Pipe } from "#tg/core/link.ts";
 import { discover, DISCOVERY_PORT } from "./discover.ts";
 import { parseEndpoint, screencast } from "./screencast.ts";
 
@@ -10,6 +11,8 @@ export interface HostModuleContext {
   cacheDir: string;
   serial?: string;
   log: (line: string) => void;
+  getUsbDevices?: () => Promise<USBDevice[]>;
+  openWindowsLinkPipe?: () => Promise<Pipe | null>;
 }
 
 const USAGE = [
@@ -96,6 +99,8 @@ export async function cli(argv: string[], ctx: HostModuleContext): Promise<numbe
   const why = await screencast({
     want: { format, scale: castScale, fps },
     sink, file, port, serial, host, discover: doDiscover, discoveryPort, log,
+    getUsbDevices: ctx.getUsbDevices,
+    openWindowsLinkPipe: ctx.openWindowsLinkPipe,
   });
   if (flags.has("json") && sink !== "stdout")
     process.stdout.write(JSON.stringify({ ok: true, ended: why }) + "\n");

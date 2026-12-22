@@ -5,7 +5,7 @@ import { connect, createServer, type Socket } from "node:net";
 import { Writable } from "node:stream";
 import { finished } from "node:stream/promises";
 import { device } from "#tg/core/contract.ts";
-import { connectLink, Role, type Pipe } from "#tg/core/link.ts";
+import { connectLink, ControlLink, Role, type Pipe } from "#tg/core/link.ts";
 import { discover, DISCOVERY_PORT, type Endpoint } from "./discover.ts";
 import { startCast, type Cast } from "../web/cast.ts";
 import { Health, healthLine } from "../web/health.ts";
@@ -22,6 +22,8 @@ export interface ScreencastOpts {
   discover?: boolean;
   discoveryPort?: number;
   log: (s: string) => void;
+  getUsbDevices?: () => Promise<USBDevice[]>;
+  openWindowsLinkPipe?: () => Promise<Pipe | null>;
 }
 
 const CONNECT_MS = 5000;
@@ -217,7 +219,8 @@ export function pickGoggles(devs: USBDevice[], serial?: string): USBDevice {
   return d;
 }
 
-async function goggles(serial?: string): Promise<USBDevice> {
+async function goggles(serial?: string, getUsbDevices?: () => Promise<USBDevice[]>): Promise<USBDevice> {
+  if (getUsbDevices) return pickGoggles(await getUsbDevices(), serial);
   let mod: { WebUSB: new (o: { allowAllDevices: boolean }) => USB };
   try { mod = await import("usb"); }
   catch { throw new Error("the 'usb' package is missing (pnpm install; on Linux it needs libusb)"); }
@@ -226,8 +229,26 @@ async function goggles(serial?: string): Promise<USBDevice> {
 
 export async function screencast(o: ScreencastOpts): Promise<string> {
   const networked = !!o.host || !!o.discover;
-  const usb = networked ? undefined : await goggles(o.serial);
-  const link = usb ? await connectLink(usb, Role.CLI, "tg screencast", { order: "last-first" }).catch(async (e) => { await usb.close().catch(() => {}); throw e; }) : undefined;
+  let link: ControlLink | undefined;
+  let usb: USBDevice | undefined;
+  if (!networked) {
+    if (process.platform === "win32" && o.openWindowsLinkPipe && !o.serial) {
+      const wp = await o.openWindowsLinkPipe().catch(() => null);
+      if (wp) {
+        const winLink = new ControlLink(wp);
+        try {
+          await winLink.hello(Role.CLI, "tg screencast");
+          link = winLink;
+        } catch {
+          await wp.close().catch(() => {});
+        }
+      }
+    }
+    if (!link) {
+      usb = await goggles(o.serial, o.getUsbDevices);
+      link = await connectLink(usb, Role.CLI, "tg screencast", { order: "last-first" }).catch(async (e) => { await usb?.close().catch(() => {}); throw e; });
+    }
+  }
   const pipe = networked ? await openBridge(o) : undefined;
   const health = new Health(false);
   const out: { sink?: Sink } = {};
