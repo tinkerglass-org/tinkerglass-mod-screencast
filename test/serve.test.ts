@@ -30,8 +30,8 @@ function fake(opts: { log: { id: string; text: string }; locked?: boolean; after
 const old = { id: "10", text: "5 not serving: stale\n" };
 
 test("--serve asks for the network and reports where the new bridge listens, ignoring the old log", async () => {
-  const { dev, requests } = fake({ log: old, after: (_l, s) => { s.log = { id: "11", text: "1 mode network (asked)\n2 listening on 192.168.4.1 TCP 47800\n" }; } });
-  assert.match(await serveNetwork(dev, () => {}, 2000), /192\.168\.4\.1:47800/);
+  const { dev, requests } = fake({ log: old, after: (_l, s) => { s.log = { id: "11", text: "1 mode network (asked)\n2 listening on 192.168.4.1 TCP 5000\n" }; } });
+  assert.match(await serveNetwork(dev, () => {}, 2000), /on 192\.168\.4\.1:5000 .*--host=192\.168\.4\.1:5000\)/);
   assert.deepEqual(requests, ["screencast --network"]);
 });
 

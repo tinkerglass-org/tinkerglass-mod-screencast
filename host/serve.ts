@@ -36,7 +36,7 @@ export async function serveNetwork(dev: Device, log: (s: string) => void, timeou
     if (bad) throw new Error(bad[1]);
     if (same) continue;
     const up = /\blistening on (\S+) TCP (\d+)$/m.exec(now.text);
-    if (up) return `serving the network on ${up[1]}:${up[2]} (tg run screencast --discover, or --host=${up[1]})`;
+    if (up) return `serving the network on ${up[1]}:${up[2]} (tg run screencast --discover, or --host=${up[1]}:${up[2]})`;
     if (/\bmode usb\b/.test(now.text)) throw new Error("the bridge chose USB: this build's bridge does not know --network (push the screencast mod)");
   }
   const tail = now.text.trim().split("\n").slice(-3).join(" | ");

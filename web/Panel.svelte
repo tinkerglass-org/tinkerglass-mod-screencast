@@ -10,6 +10,7 @@
   import { Health, type Snapshot } from "./health.ts";
   import { canDecodeH264, H264_UNSUPPORTED, H264Player } from "./player.ts";
   import { nv12Size, nv12ToRgba } from "./nv12.ts";
+  import { portError } from "./settings.ts";
   import { PIXFMT, type Format, type Info } from "./wire.ts";
 
   let { client }: { client: PanelClient } = $props();
@@ -109,7 +110,8 @@
     discovering = true;
     foundEndpoint = "";
     try {
-      const program = await client.launchHost(["--find"]);
+      const { discovery_port: port } = await client.getConfig();
+      const program = await client.launchHost(["--find", ...(port && !portError(port) ? [`--discovery-port=${port}`] : [])]);
       const [found, log] = await Promise.all([program.stdout, program.stderr].map((s) => new Response(s).text()));
       foundEndpoint = found.trim() || log.trim().split("\n").at(-1)!;
     } catch (e) {
