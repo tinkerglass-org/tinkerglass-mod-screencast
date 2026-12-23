@@ -31,10 +31,12 @@ test("options that contradict each other are refused", () => {
     [["--host=h", "--serial=s"], /--host cannot be used with --serial/],
     [["--out=x", "--stdout"], /--out cannot be used with --stdout/],
     [["--discovery-port=5"], /goes with --discover or --find/],
+    [["--adb"], /goes with --serve or --stop/],
     [["--serve", "x"], /Unexpected argument 'x'/],
     [["--nope"], /Unknown option '--nope'/],
     [["--out="], /--out must not be empty/],
   ] as const) assert.throws(() => parseOptions([...argv]), why, argv.join(" "));
-  assert.deepEqual(parseOptions(["--serve", "--serial=s"]), { do: "serve", serial: "s" });
+  assert.deepEqual(parseOptions(["--serve", "--serial=s"]), { do: "serve", serial: "s", adb: undefined });
+  assert.deepEqual(parseOptions(["--stop", "--adb"]), { do: "stop", serial: undefined, adb: true });
   assert.deepEqual(parseOptions(["--find", "--discovery-port=5"]), { do: "find", discoveryPort: 5 });
 });

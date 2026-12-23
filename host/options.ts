@@ -17,14 +17,14 @@ picture:  --source=liveview     the drone's video with the OSD, H.264 (default)
 output:   an ffplay window (default), --out=FILE, --stdout, or --tcp[=PORT] (127.0.0.1, ${TCP_PORT})
 
   tg run screencast --find [--discovery-port=PORT]   print HOST:PORT of the bridge on the network
-  tg run screencast --serve [--serial=S]             start the bridge on the Network mod's link
-  tg run screencast --stop [--serial=S]              stop the running bridge
+  tg run screencast --serve [--adb] [--serial=S]     start the bridge on the Network mod's link
+  tg run screencast --stop [--adb] [--serial=S]      stop the running bridge
 `;
 
 export type Job =
   | { do: "help" }
   | { do: "find"; discoveryPort?: number }
-  | { do: "serve" | "stop"; serial?: string }
+  | { do: "serve" | "stop"; serial?: string; adb?: boolean }
   | { do: "cast"; cast: Omit<ScreencastOpts, "log"> };
 
 export function parseOptions(argv: string[]): Job {
@@ -32,7 +32,7 @@ export function parseOptions(argv: string[]): Job {
     args: argv.map((a) => a === "--tcp" ? `--tcp=${TCP_PORT}` : a),     // its port is optional
     options: {
       help: { type: "boolean", short: "h" }, find: { type: "boolean" }, serve: { type: "boolean" }, stop: { type: "boolean" },
-      serial: { type: "string" }, host: { type: "string" }, discover: { type: "boolean" }, "discovery-port": { type: "string" },
+      serial: { type: "string" }, adb: { type: "boolean" }, host: { type: "string" }, discover: { type: "boolean" }, "discovery-port": { type: "string" },
       source: { type: "string" }, scale: { type: "string" }, fps: { type: "string" },
       out: { type: "string" }, stdout: { type: "boolean" }, tcp: { type: "string" },
     },
@@ -58,9 +58,10 @@ export function parseOptions(argv: string[]): Job {
   if (v.help) return { do: "help" };
   const discoveryPort = number("discovery-port", isPort, PORT);
   if (v.find) { only("find", "discovery-port"); return { do: "find", discoveryPort }; }
-  if (v.serve) { only("serve", "serial"); return { do: "serve", serial: v.serial }; }
-  if (v.stop) { only("stop", "serial"); return { do: "stop", serial: v.serial }; }
+  if (v.serve) { only("serve", "serial", "adb"); return { do: "serve", serial: v.serial, adb: v.adb }; }
+  if (v.stop) { only("stop", "serial", "adb"); return { do: "stop", serial: v.serial, adb: v.adb }; }
 
+  if (v.adb) throw new Error("--adb goes with --serve or --stop");
   oneOf("host", "discover", "serial");
   oneOf("out", "stdout", "tcp");
   if (discoveryPort !== undefined && !v.discover) throw new Error("--discovery-port goes with --discover or --find");

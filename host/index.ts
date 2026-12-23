@@ -10,9 +10,9 @@ import { serveNetwork, stopServing } from "./serve.ts";
 
 const log = (s: string) => void process.stderr.write(`${s}\n`);
 
-/** The goggles over USB, or over ADB when they are not in the tinkerglass USB mode or `serial` names one. */
-async function withDevice<T>(serial: string | undefined, run: (dev: Device) => Promise<T>): Promise<T> {
-  const link = serial === undefined ? await connectCliUsb("tg screencast") : null;
+/** The goggles over USB, or over ADB when they are not in the tinkerglass USB mode, `serial` names one or `adb` asks for it. */
+async function withDevice<T>({ serial, adb }: { serial?: string; adb?: boolean }, run: (dev: Device) => Promise<T>): Promise<T> {
+  const link = serial === undefined && !adb ? await connectCliUsb("tg screencast") : null;
   if (!link) return run(await connectDevice(serial));
   try { return await run(new LinkGoggles(link, "usb").device()); } finally { await link.close().catch(() => {}); }
 }
@@ -27,8 +27,8 @@ async function main(argv: string[]): Promise<void> {
       process.stdout.write(`${e.host}:${e.port}\n`);
       return;
     }
-    case "serve": log(await withDevice(job.serial, (dev) => serveNetwork(dev, log))); return;
-    case "stop": log(await withDevice(job.serial, stopServing) ? "stopped the Screen Cast bridge" : "no Screen Cast bridge was running"); return;
+    case "serve": log(await withDevice(job, (dev) => serveNetwork(dev, log))); return;
+    case "stop": log(await withDevice(job, stopServing) ? "stopped the Screen Cast bridge" : "no Screen Cast bridge was running"); return;
     case "cast": log(`screen cast ended: ${await screencast({ ...job.cast, log })}`);
   }
 }
@@ -36,3 +36,4 @@ async function main(argv: string[]): Promise<void> {
 const code = await main(process.argv.slice(2)).then(() => 0, (e: Error) => { log(e.message); return 1; });
 // USB and sockets may keep the process: end it once stdout is out
 process.stdout.write("", () => process.exit(code));
+setTimeout(() => process.exit(code), 2000).unref();   // a reader that stopped does not hold it
