@@ -18,7 +18,7 @@ async function withDevice<T>({ serial, adb }: { serial?: string; adb?: boolean }
 }
 
 async function main(argv: string[]): Promise<void> {
-  const job = parseOptions(argv);
+  const job = parseOptions(argv, process.env.ANDROID_SERIAL || undefined);
   switch (job.do) {
     case "help": process.stdout.write(USAGE); return;
     case "find": {

@@ -40,3 +40,9 @@ test("options that contradict each other are refused", () => {
   assert.deepEqual(parseOptions(["--stop", "--adb"]), { do: "stop", serial: undefined, adb: true });
   assert.deepEqual(parseOptions(["--find", "--discovery-port=5"]), { do: "find", discoveryPort: 5 });
 });
+
+test("the goggles tg run was given are used, unless the program names some or goes over the network", () => {
+  const serial = (...argv: string[]) => { const job = parseOptions(argv, "env"); return job.do === "cast" ? job.cast.serial : (job as { serial?: string }).serial; };
+  assert.deepEqual([serial(), serial("--serve"), serial("--stop"), serial("--serial=s"), serial("--discover"), serial("--host=h")],
+    ["env", "env", "env", "s", undefined, undefined]);
+});

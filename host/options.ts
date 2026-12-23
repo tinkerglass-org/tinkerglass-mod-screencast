@@ -27,7 +27,8 @@ export type Job =
   | { do: "serve" | "stop"; serial?: string; adb?: boolean }
   | { do: "cast"; cast: Omit<ScreencastOpts, "log"> };
 
-export function parseOptions(argv: string[]): Job {
+/** `named`: the goggles `tg run --serial` was given (ANDROID_SERIAL), for what goes over USB or ADB. */
+export function parseOptions(argv: string[], named?: string): Job {
   const { values: v } = parseArgs({
     args: argv.map((a) => a === "--tcp" ? `--tcp=${TCP_PORT}` : a),     // its port is optional
     options: {
@@ -58,8 +59,8 @@ export function parseOptions(argv: string[]): Job {
   if (v.help) return { do: "help" };
   const discoveryPort = number("discovery-port", isPort, PORT);
   if (v.find) { only("find", "discovery-port"); return { do: "find", discoveryPort }; }
-  if (v.serve) { only("serve", "serial", "adb"); return { do: "serve", serial: v.serial, adb: v.adb }; }
-  if (v.stop) { only("stop", "serial", "adb"); return { do: "stop", serial: v.serial, adb: v.adb }; }
+  if (v.serve) { only("serve", "serial", "adb"); return { do: "serve", serial: v.serial ?? named, adb: v.adb }; }
+  if (v.stop) { only("stop", "serial", "adb"); return { do: "stop", serial: v.serial ?? named, adb: v.adb }; }
 
   if (v.adb) throw new Error("--adb goes with --serve or --stop");
   oneOf("host", "discover", "serial");
@@ -78,7 +79,7 @@ export function parseOptions(argv: string[]): Job {
     cast: {
       want: { format: nv12 ? "nv12" : "h264", scale: networked && nv12 ? 4 : scale, fps },
       sink: v.tcp !== undefined ? "tcp" : v.out ? "file" : v.stdout ? "stdout" : "ffplay",
-      file: v.out, port: number("tcp", isPort, PORT), serial: v.serial, host: v.host, discover: v.discover, discoveryPort,
+      file: v.out, port: number("tcp", isPort, PORT), serial: v.serial ?? (networked ? undefined : named), host: v.host, discover: v.discover, discoveryPort,
     },
   };
 }
