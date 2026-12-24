@@ -25,6 +25,51 @@
   let cast = $state<Cast | null>(null);
   let info = $state<Info | null>(null);
   let starting = $state(false);
+  let browserStarting = $state(false);
+  let browserToken = $state("");
+  let browserOrigin = $state("https://szkocot.github.io");
+  let browserAlias = $state("");
+  let browserNote = $state("");
+  let browserTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearBrowserToken = () => { browserToken = ""; clearTimeout(browserTimer); };
+  const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+
+  async function startBrowserCast() {
+    clearBrowserToken();
+    browserNote = "";
+    browserStarting = true;
+    let token: Uint8Array | undefined;
+    try {
+      const origin = new URL(browserOrigin);
+      if (origin.protocol !== "https:" || origin.origin !== browserOrigin || browserOrigin.length > 63)
+        throw new Error("Enter the exact HTTPS viewer origin, without a path.");
+      if (browserAlias && (browserAlias.length > 63 || !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.local$/.test(browserAlias)))
+        throw new Error("Enter an already known, lower-case .local hostname or leave it empty.");
+      // PanelClient.status().running describes the entire TinkerGlass session,
+      // not this app. The launch needs that session running. The native
+      // bridge.lock refuses a pairing launch over any existing Screen Cast.
+      if (!globalThis.crypto?.subtle) throw new Error("Pairing requires a secure panel context.");
+      token = crypto.getRandomValues(new Uint8Array(32));
+      const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", token));
+      // Launch.args is limited to 63 UTF-8 bytes per argument (SDK 1.6).
+      const digest64 = btoa(String.fromCharCode(...digest)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+      const args = ["--network-ws", digest64, browserOrigin];
+      digest.fill(0);
+      if (browserAlias) args.push(browserAlias);
+      if (destroyed) return;
+      const result = await client.launch(0, args);
+      if (!result.pid) throw new Error("Screen Cast did not report a ready listener.");
+      if (destroyed) return;
+      browserToken = hex(token);
+      browserTimer = setTimeout(clearBrowserToken, 55000);
+      browserNote = "Pair once within 55 seconds. Stop Screen Cast in its goggles menu when finished.";
+    } catch (e) {
+      if (!destroyed) browserNote = e instanceof Error ? e.message : String(e);
+    } finally {
+      token?.fill(0);
+      browserStarting = false;
+    }
+  }
   let note = $state("");
   let canvas: HTMLCanvasElement | undefined = $state();
   const health = new Health(true);
@@ -103,7 +148,7 @@
   }
   const stop = () => cast?.stop("stopped");
   const pick = (f: Format) => { format = f; try { localStorage.setItem(FORMAT_KEY, f); } catch { /* not kept */ } };
-  onDestroy(() => { destroyed = true; clearInterval(tick); pending?.abort(); void cast?.stop("page left"); player?.close(); });
+  onDestroy(() => { destroyed = true; clearBrowserToken(); clearInterval(tick); pending?.abort(); void cast?.stop("page left"); player?.close(); });
 </script>
 
 <div class="stack tight">
@@ -133,7 +178,7 @@
         </select>
       </label>
     </div>
-    <div><button class="primary" onclick={start} disabled={starting}>{starting ? "Starting…" : "Start"}</button></div>
+    <div><button class="primary" onclick={start} disabled={starting || browserStarting || !!browserToken}>{starting ? "Starting…" : "Start"}</button></div>
     <p class="small muted">If the goggles are in DJI USB mode, use “Switch for PC apps” above before starting.</p>
   {:else}
     <div class="row">
@@ -151,6 +196,18 @@
   <canvas bind:this={canvas} class:hidden={!cast} aria-label="The goggles' video"></canvas>
   {#if format === "h264" && !h264Ok && !cast}<div class="small muted">{H264_UNSUPPORTED}</div>{/if}
   {#if note}<div class="small muted" role="status">{note}</div>{/if}
+</div>
+<div class="stack tight">
+  <h3>Experimental direct browser cast (H.264)</h3>
+  <p class="small muted">Trusted LAN only. This opens the existing unauthenticated TCP listener and a one-use WebSocket pairing listener on port 47803. Pairing is not encryption: the token and video are visible to someone intercepting network traffic. Stop an existing cast first; switch Network on separately.</p>
+  <label class="small">Viewer origin <input type="text" bind:value={browserOrigin} maxlength="63" disabled={browserStarting || !!browserToken}/></label>
+  <label class="small">Known .local hostname (optional) <input type="text" bind:value={browserAlias} maxlength="63" placeholder="tinkerglass.local" disabled={browserStarting || !!browserToken}/></label>
+  <div><button onclick={startBrowserCast} disabled={starting || !!cast || browserStarting || !!browserToken}>{browserStarting ? "Starting…" : "Start browser pairing"}</button></div>
+  {#if browserToken}
+    <label class="small">One-time pairing code <input type="text" value={browserToken} readonly autocomplete="off" spellcheck="false" /></label>
+    <div><button onclick={clearBrowserToken}>Hide code (still armed until used or expired)</button></div>
+  {/if}
+  {#if browserNote}<p class="small muted" role="status">{browserNote}</p>{/if}
 </div>
 <Listeners {client} />
 

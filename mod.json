@@ -3,9 +3,9 @@
   "sdk": "^1.5.0",
   "id": "screencast",
   "name": "Screen Cast",
-  "version": "0.5.0",
+  "version": "0.5.1-alpha.3",
   "summary": "Watch the drone's video on a PC over USB or the network.",
-  "description": "Sends the goggles' own H.264 liveview stream (drone video and OSD), or the drone's camera picture as raw NV12 frames without OSD, to a PC, to watch or record it: as a stream over the tinkerglass link (USB or ADB), or over the network while the Network mod's link is up (switch Network on first; Screen Cast does not start it). The network stream has no password or encryption: anyone on that network can watch it. It reads the streams from DJI's media data service as a receiver, and never writes to DJI's files. Start it with tg screencast (tg screencast --serve for the network) or from this panel; the menu entry starts it and, started again, stops it.",
+  "description": "Sends the goggles' own H.264 liveview stream (drone video and OSD), or the drone's camera picture as raw NV12 frames without OSD, to a PC, to watch or record it: as a stream over the tinkerglass link (USB or ADB), or over the network while the Network mod's link is up (switch Network on first; Screen Cast does not start it). The network stream has no password or encryption: anyone on that network can watch it. It reads the streams from DJI's media data service as a receiver, and never writes to DJI's files. Start it with tg screencast (tg screencast --serve for the network) or from this panel; the menu entry starts it and, started again, stops it. Experimental browser casting is separately started from the panel, H.264 only, with one-time pairing and exact browser origin. Plain WebSocket does not encrypt the token or video; use only on a trusted network.",
   "images": [
     "docs/screenshots/home1.png",
     "docs/screenshots/home2.png",
@@ -26,12 +26,13 @@
     "network": "^0.3.0"
   },
   "default": false,
-  "maturity": "beta",
+  "maturity": "alpha",
   "capabilities": [
     "subscribes to DJI's liveview and wireless-decoder media data channels while a PC watches (H.264 and drone sources)",
     "a link stream to the PC (core.link)",
     "reads the Network mod's link status and address",
-    "a TCP port on the Network link's address with no password, and a UDP discovery port that answers only on that link"
+    "a TCP port on the Network link's address with no password, and a UDP discovery port that answers only on that link",
+    "opt-in WebSocket port on the Network link (one paired H.264 browser session; trusted LAN only)"
   ],
   "build": {
     "bins": {
@@ -42,11 +43,37 @@
           "bridge/drone.c",
           "bridge/mdc.c",
           "bridge/net.c",
-          "bridge/net_ask.c"
+          "bridge/net_ask.c",
+          "bridge/ws/ws_transport.c",
+          "bridge/ws/http_upgrade.c",
+          "bridge/ws/record_pump.c",
+          "bridge/ws/pair_grant.c",
+          "bridge/ws/portable/portable.c",
+          "bridge/ws/portable/sha1.c",
+          "bridge/ws/portable/base64.c",
+          "bridge/ws/portable/timing.c",
+          "bridge/ws/portable/tinycrypt/sha256.c",
+          "bridge/ws/portable/tinycrypt/utils.c",
+          "bridge/ws/vendor/wslay/wslay_event.c",
+          "bridge/ws/vendor/wslay/wslay_frame.c",
+          "bridge/ws/vendor/wslay/wslay_net.c",
+          "bridge/ws/vendor/wslay/wslay_queue.c",
+          "bridge/ws/vendor/pico/picohttpparser.c"
         ],
         "libs": [
           "dl",
           "m"
+        ],
+        "include": [
+          "bridge/ws",
+          "bridge/ws/portable/tinycrypt/include",
+          "bridge/ws/vendor/wslay/include",
+          "bridge/ws/vendor/pico"
+        ],
+        "cflags": [
+          "-DHAVE_ARPA_INET_H=1",
+          "-DHAVE_NETINET_IN_H=1",
+          "-pthread"
         ]
       }
     }
@@ -55,7 +82,8 @@
     "assets/icon.rgba",
     "LICENSE",
     "NOTICE",
-    "THIRD-PARTY-NOTICES"
+    "THIRD-PARTY-NOTICES",
+    "bridge/ws/WS-THIRD-PARTY-NOTICES.txt"
   ],
   "menu": [
     {

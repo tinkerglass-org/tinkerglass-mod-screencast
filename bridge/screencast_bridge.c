@@ -52,6 +52,9 @@
 #include "tg_contract.h"
 #include "tg_status.h"
 #include "tg_stream.h"
+#include "ws/ws_transport.h"
+#include "ws/http_upgrade.h"
+#include "ws/portable/portable.h"
 
 #define FIRST_CLIENT_S TG_LIMIT_SCREENCAST_FIRST_CLIENT_S      /* a PC opens the stream and says HELO within this each */
 #define TAKEOVER_S TG_LIMIT_SCREENCAST_TAKEOVER_S              /* an older Screen Cast bridge has this long to exit */
@@ -80,6 +83,10 @@ static int g_helo_s = FIRST_CLIENT_S;
 static int g_lock = -1;
 static atomic_int *g_kid_cast;         /* network: per session slot, shared with the session processes */
 static atomic_int *g_caster;           /* network: the slot + 1 of the one session that casts, 0 none (shared too) */
+static bool g_ws_requested;
+static uint8_t g_ws_digest[32];
+static char g_ws_origin[65], g_ws_alias[70], g_ws_ip[INET_ADDRSTRLEN];
+static struct tg_ws_pair_grant *g_ws_grant;
 static int g_slot = -1;                /* this session process's slot */
 
 uint64_t now_us(void) {
@@ -777,6 +784,7 @@ static int serve_link(void) {
 /* ---- the network: one session process per connection ------------------------------------- */
 
 static pid_t g_kid[MAX_KIDS];
+static bool g_kid_ws[MAX_KIDS];
 static net_probe_t g_probe;   /* the running link check, if g_probe.pid */
 static char g_kid_addr[MAX_KIDS][INET_ADDRSTRLEN];
 
@@ -828,6 +836,7 @@ static void reap_kids(void) {
             vlog("session process %d %s %d", (int)r, WIFEXITED(st) ? "exited with" : "died of signal",
                  WIFEXITED(st) ? WEXITSTATUS(st) : WTERMSIG(st));
         g_kid[i] = 0;
+        g_kid_ws[i] = false;
         cast_release(i);
     }
 }
@@ -853,8 +862,10 @@ static void stop_kids(void) {
     reap_kids();
 }
 
-static void spawn_client(int fd, int ls, int ud, const sigset_t *unblocked) {
+static void spawn_client(int fd, int ls, int ud, int wsls, bool websocket, const sigset_t *unblocked) {
     int slot = -1;
+    /* At most one extra WS child (including unauthenticated upgrades) can occupy the original pool. */
+    if (websocket) for (int i = 0; i < MAX_KIDS; i++) if (g_kid[i] && g_kid_ws[i]) { close(fd); return; }
     for (int i = 0; i < MAX_KIDS && slot < 0; i++) if (!g_kid[i]) slot = i;
     if (slot < 0) {
         vlog("too many connections: dropped one");
@@ -881,6 +892,7 @@ static void spawn_client(int fd, int ls, int ud, const sigset_t *unblocked) {
         if (getppid() != parent) _exit(0);
         close(ls);
         if (ud >= 0) close(ud);
+        if (wsls >= 0) close(wsls);
         if (g_probe.pid && g_probe.fd >= 0) close(g_probe.fd);
         close(g_lock);
         g_slot = slot;
@@ -888,13 +900,29 @@ static void spawn_client(int fd, int ls, int ud, const sigset_t *unblocked) {
         g_rx_n = 0;
         g_end[0] = 0;
         atomic_store(&g_stop, g_exit);
-        session();
-        cast_release(slot);
-        close_stream();
+        if (websocket) {
+            /* The tracked child retains the same single caster and session lifecycle. Only its
+             * fd changes; the worker never calls the source or creates another media process. */
+            struct tg_ws_transport *transport;
+            g_cfd = tg_ws_transport_start(fd, g_ws_ip, TG_CAST_WS_PORT, g_ws_alias,
+                                          g_ws_origin, g_ws_grant, &transport);
+            if (g_cfd >= 0) {
+                session();
+                close_stream();
+                close(g_cfd);
+                tg_ws_transport_join(transport);
+            }
+            cast_release(slot);
+        } else {
+            session();
+            cast_release(slot);
+            close_stream();
+        }
         _exit(0);
     }
     close(fd);
     g_kid[slot] = pid;
+    g_kid_ws[slot] = websocket;
     vlog("PC connected: session process %d", (int)pid);
 }
 
@@ -938,9 +966,14 @@ static void cast_config(cast_cfg_t *c) {
 }
 
 typedef struct {
-    int tcp, port, udp, udp_port;
+    int tcp, port, udp, udp_port, ws;
     char tcp_why[200], udp_why[200];
 } listeners_t;
+
+static void ws_listener_close(listeners_t *l) {
+    if (g_ws_grant) tg_ws_grant_disable(g_ws_grant);
+    if (l->ws >= 0) { close(l->ws); l->ws = -1; }
+}
 
 static void bind_failed(char *last, size_t n, const char *why) {
     if (strcmp(last, why)) vlog("%s", why);
@@ -952,6 +985,7 @@ static void bind_failed(char *last, size_t n, const char *why) {
  * discovery advertises. */
 static void listeners_apply(listeners_t *l, const char *ip, const cast_cfg_t *cfg) {
     char why[200];
+    if (l->ws >= 0 && cfg->port == TG_CAST_WS_PORT) ws_listener_close(l);
     if (l->tcp < 0 || cfg->port != l->port) {
         int fd = net_listen(ip, cfg->port, why, sizeof why);
         if (fd >= 0) {
@@ -997,7 +1031,7 @@ static int serve_net(net_link_t link) {
     cast_config(&cfg);
     unsigned ifindex = if_nametoindex(link.ifname);
     struct in_addr ip;
-    listeners_t l = { .tcp = -1, .udp = -1 };
+    listeners_t l = { .tcp = -1, .udp = -1, .ws = -1 };
     if (!g_exit && ifindex && inet_pton(AF_INET, link.ip, &ip) == 1) listeners_apply(&l, link.ip, &cfg);
     if (l.tcp < 0) {
         if (!ifindex) vlog("the network's interface is gone");
@@ -1014,7 +1048,26 @@ static int serve_net(net_link_t link) {
     }
     g_kid_cast = shared;
     g_caster = g_kid_cast + MAX_KIDS;
-    ready_write();
+    if (g_ws_requested) {
+        char why[200];
+        if (l.port == TG_CAST_WS_PORT) {
+            vlog("not serving: the raw TCP port conflicts with experimental WebSocket port");
+            goto ws_start_failed;
+        }
+        void *grant = mmap(NULL, sizeof *g_ws_grant, PROT_READ | PROT_WRITE,
+                           MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+        if (grant == MAP_FAILED) goto ws_start_failed;
+        g_ws_grant = grant;
+        if (!tg_ws_grant_init_digest(g_ws_grant, g_ws_digest, now_us()/1000 + TG_CAST_WS_PAIR_MS))
+            goto ws_start_failed;
+        tg_ws_clear(g_ws_digest, sizeof g_ws_digest);
+        snprintf(g_ws_ip, sizeof g_ws_ip, "%s", link.ip);
+        l.ws = net_listen(link.ip, TG_CAST_WS_PORT, why, sizeof why);
+        if (l.ws < 0) { vlog("experimental WebSocket: %s", why); goto ws_start_failed; }
+        vlog("experimental WebSocket pairing open for 60 s on %s:%d", link.ip, TG_CAST_WS_PORT);
+    }
+    if (g_ws_requested && ready_write() < 0) goto ws_start_failed;
+    if (!g_ws_requested) ready_write();
 
     sigset_t block, unblocked;
     sigemptyset(&block);
@@ -1034,6 +1087,8 @@ static int serve_net(net_link_t link) {
          * unverified grant counts as ended: the stream has no password. The check is a child in the poll set below,
          * so nothing waits for it: accepting and discovery go on. */
         if (probe_answer(&link, &l, &cfg)) break;
+        if (l.ws >= 0 && (atomic_load(&g_ws_grant->state) != TG_WS_GRANT_ARMED ||
+                          now/1000 >= g_ws_grant->expires_ms)) ws_listener_close(&l);
         if (now >= check && !g_probe.pid) {
             if (!net_link_matches(l.tcp, link.ifname, ifindex, ip)) {
                 vlog("%s no longer has %s: restart Screen Cast on the new link", link.ifname, link.ip);
@@ -1053,14 +1108,16 @@ static int serve_net(net_link_t link) {
             vlog("no PC for %d s: leaving", TG_CAST_NET_IDLE_S);
             break;
         }
-        struct pollfd pf[3] = { { l.tcp, POLLIN, 0 }, { l.udp, POLLIN, 0 }, { g_probe.pid ? net_probe_fd(&g_probe) : -1, POLLIN, 0 } };
+        struct pollfd pf[4] = { { l.tcp, POLLIN, 0 }, { l.udp, POLLIN, 0 }, { g_probe.pid ? net_probe_fd(&g_probe) : -1, POLLIN, 0 }, { l.ws, POLLIN, 0 } };
         int wait_ms = g_probe.pid ? net_probe_wait_ms(&g_probe) : 1000;
         struct timespec ts = { wait_ms / 1000, wait_ms % 1000 * 1000000L };
-        int r = ppoll(pf, 3, &ts, &unblocked);
+        int r = ppoll(pf, 4, &ts, &unblocked);
         if (r < 0 && errno != EINTR) { vlog("poll: %s", strerror(errno)); rc = 1; break; }
         if (r <= 0) continue;
         /* an answer that came with a connection is read first: no session starts on a link already found lost */
         if (probe_answer(&link, &l, &cfg)) break;
+        if (l.ws >= 0 && (atomic_load(&g_ws_grant->state) != TG_WS_GRANT_ARMED ||
+                          now_us()/1000 >= g_ws_grant->expires_ms)) ws_listener_close(&l);
         if (pf[0].revents & (POLLERR | POLLHUP | POLLNVAL)) { vlog("the TCP listener failed"); rc = 1; break; }
         if (pf[1].revents & (POLLERR | POLLHUP | POLLNVAL)) {
             vlog("discovery stopped: the UDP socket failed");
@@ -1072,10 +1129,17 @@ static int serve_net(net_link_t link) {
         if (pf[0].revents & POLLIN) {
             int fd = net_accept(l.tcp);
             if (fd >= 0) {
-                spawn_client(fd, l.tcp, l.udp, &unblocked);
+                spawn_client(fd, l.tcp, l.udp, l.ws, false, &unblocked);
             } else if (errno != EAGAIN && errno != EINTR && errno != ECONNABORTED && errno != EPROTO) {
                 vlog("accept: %s", strerror(errno));
                 usleep(200000);
+            }
+        }
+        if (l.ws >= 0 && pf[3].fd == l.ws) {
+            if (pf[3].revents & (POLLERR | POLLHUP | POLLNVAL)) ws_listener_close(&l);
+            else if (pf[3].revents & POLLIN) {
+                int fd = net_accept(l.ws);
+                if (fd >= 0) spawn_client(fd, l.tcp, l.udp, l.ws, true, &unblocked);
             }
         }
     }
@@ -1084,6 +1148,7 @@ static int serve_net(net_link_t link) {
     net_probe_kill(&g_probe);
     vlog("stopping");
     ready_remove();
+    ws_listener_close(&l);
     if (l.udp >= 0) close(l.udp);
     close(l.tcp);
     stop_kids();
@@ -1099,7 +1164,25 @@ static int serve_net(net_link_t link) {
         }
         vlog("the last session process is gone");
     }
+    if (g_ws_grant) {
+        tg_ws_clear(g_ws_grant->digest, sizeof g_ws_grant->digest);
+        munmap(g_ws_grant, sizeof *g_ws_grant);
+        g_ws_grant = NULL;
+    }
+    munmap(shared, (MAX_KIDS + 1) * sizeof *g_kid_cast);
     return rc;
+ws_start_failed:
+    ws_listener_close(&l);
+    if (l.udp >= 0) close(l.udp);
+    close(l.tcp);
+    if (g_ws_grant) {
+        tg_ws_clear(g_ws_grant->digest, sizeof g_ws_grant->digest);
+        munmap(g_ws_grant, sizeof *g_ws_grant);
+        g_ws_grant = NULL;
+    }
+    tg_ws_clear(g_ws_digest, sizeof g_ws_digest);
+    munmap(shared, (MAX_KIDS + 1) * sizeof *g_kid_cast);
+    return 1;
 }
 
 /* A launch that fails before it has a log of its own says so in the running bridge's, where tg screencast --serve
@@ -1120,9 +1203,10 @@ static int launch_failed(const char *fmt, ...) {
 }
 
 int main(int argc, char **argv) {
-    int only_net = argc == 2 && !strcmp(argv[1], "--network");
+    int only_ws = (argc == 4 || argc == 5) && !strcmp(argv[1], "--network-ws");
+    int only_net = (argc == 2 && !strcmp(argv[1], "--network")) || only_ws;
     int stop = argc == 2 && !strcmp(argv[1], "--stop");
-    if (argc > 2 || (argc == 2 && !only_net && !stop)) {
+    if (!only_ws && (argc > 2 || (argc == 2 && !only_net && !stop))) {
         fprintf(stderr, "usage: %s [--network | --stop] (the PC chooses the source, size and rate in its HELO)\n", argv[0]);
         return 2;
     }
@@ -1130,6 +1214,18 @@ int main(int argc, char **argv) {
      * give. A launch request (tg screencast, the panel, also those of older versions) starts one for USB, replacing
      * a running one; with --network it serves the network link or fails (no USB), with --stop it only stops one. */
     const char *by = getenv("TG_LAUNCHED_BY");
+    if (only_ws) {
+        if (!by || strcmp(by, "request") ||
+            !tg_ws_base64url_digest(argv[2], g_ws_digest) || !tg_ws_origin_valid(argv[3], false) ||
+            (argc == 5 && !tg_ws_alias_valid(argv[4]))) {
+            fprintf(stderr, "[screencast] invalid experimental browser pairing request\n");
+            return 2;
+        }
+        tg_ws_clear(argv[2], strlen(argv[2])); /* digest only; the secret never reaches the launch file/argv */
+        snprintf(g_ws_origin, sizeof g_ws_origin, "%s", argv[3]);
+        if (argc == 5) snprintf(g_ws_alias, sizeof g_ws_alias, "%s", argv[4]);
+        g_ws_requested = true;
+    }
     int tap = by && !strcmp(by, "menu");
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
@@ -1153,6 +1249,7 @@ int main(int argc, char **argv) {
             return launch_failed("cannot lock %s: %s", TG_FILE_SCREENCAST_LOCK, strerror(errno));
         }
         if (g_exit) return 0;
+        if (g_ws_requested) return launch_failed("stop the existing Screen Cast bridge before browser pairing");
         int prev = take_over();
         if (prev < 0 || now_us() >= deadline) {
             return launch_failed("the running Screen Cast bridge does not exit");

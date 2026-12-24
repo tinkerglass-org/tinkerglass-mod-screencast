@@ -15,6 +15,7 @@ static int stuck_kill(pid_t pid, int sig);
 #define kill stuck_kill
 #define main bridge_main
 #include "../bridge/screencast_bridge.c"
+#include "../bridge/ws/record_pump.h"
 #undef main
 #undef kill
 static int stuck_kill(pid_t pid, int sig) {
@@ -25,14 +26,46 @@ static int stuck_kill(pid_t pid, int sig) {
 /* ---- fake sources ---- */
 static int g_restarts;
 static uint32_t g_au_n;
+static FILE *g_fixture;
 
-int liveview_open(char *why, size_t n) { (void)why; (void)n; return 0; }
+int liveview_open(char *why, size_t n) {
+    const char *path = getenv("TG_TEST_WS_SYNTHETIC_AU_FILE");
+    if (path && !(g_fixture = fopen(path, "rb"))) {
+        snprintf(why, n, "fake H.264 fixture could not open");
+        return -1;
+    }
+    return 0;
+}
+static int fixture_next(au_t *out) {
+    uint8_t h[4];
+    if (fread(h, 1, sizeof h, g_fixture) != sizeof h) {
+        rewind(g_fixture);
+        if (fread(h, 1, sizeof h, g_fixture) != sizeof h) return -1;
+    }
+    out->n = get32(h);
+    if (!out->n || out->n > 1024*1024) return -1;
+    out->data = malloc(out->n);
+    if (!out->data) return -1;
+    if (fread(out->data, 1, out->n, g_fixture) != out->n) {
+        free(out->data); out->data = NULL; return -1;
+    }
+    out->key = 0;
+    for (size_t i = 3; i < out->n; i++)
+        if (out->data[i-3] == 0 && out->data[i-2] == 0 && out->data[i-1] == 1 &&
+            (out->data[i] & 31) == 5) { out->key = 1; break; }
+    usleep(33333);
+    out->pts_us = now_us();
+    g_au_n++;
+    return 1;
+}
 int liveview_next(au_t *out, int ms) {
+    if (g_fixture) return fixture_next(out);
     usleep((useconds_t)(ms < 5 ? ms : 5) * 1000);
     static const uint8_t key[] = { 0, 0, 0, 1, 0x67, 1, 2, 3 };
-    out->data = malloc(sizeof key);
+    out->n = getenv("TG_TEST_WS_MAX_AU") ? TG_WS_MAX_AU : sizeof key;
+    out->data = calloc(1, out->n);
+    assert(out->data);
     memcpy(out->data, key, sizeof key);
-    out->n = sizeof key;
     out->pts_us = now_us();
     out->key = 1;
     g_au_n++;
@@ -40,8 +73,8 @@ int liveview_next(au_t *out, int ms) {
 }
 static uint64_t g_sample_age;            /* how long ago the fake counters were read */
 void liveview_counters(lv_counters_t *c) { memset(c, 0, sizeof *c); c->t = now_us() - g_sample_age; }
-void liveview_restart(void) { g_restarts++; }
-void liveview_close(void) {}
+void liveview_restart(void) { g_restarts++; if (g_fixture) rewind(g_fixture); }
+void liveview_close(void) { if (g_fixture) { fclose(g_fixture); g_fixture = NULL; } }
 int drone_open(int scale, int fps, char *why, size_t n) { (void)scale; (void)fps; (void)why; (void)n; return 0; }
 int drone_next(dframe_t *out, int ms) {
     usleep((useconds_t)(ms < 5 ? ms : 5) * 1000);

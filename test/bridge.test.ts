@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createSocket } from "node:dgram";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { connect, createServer, type AddressInfo } from "node:net";
@@ -10,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as pause } from "node:timers/promises";
 import { hello, Reader } from "../web/wire.ts";
 import { device } from "../../../host/core/src/contract.ts";
+import manifest from "../mod.json" with { type: "json" };
 import { linuxC } from "../../../host/testing.ts";
 import { tmpDir } from "../../../host/leftovers.ts";
 
@@ -23,7 +25,11 @@ const DRONE = join(TMP, "drone");
 before(() => {
   const cc = ["-O1", "-Wall", "-Wextra", "-Werror", "-std=gnu11", "-pthread", "-I", resolve(HERE, "../bridge"),
     "-I", join(ROOT, "device/sdk")];
-  execFileSync("cc", [...cc, "-o", BIN, resolve(HERE, "bridge_test.c"), resolve(HERE, "../bridge/net.c"), resolve(HERE, "../bridge/net_ask.c")]);
+  const ws = manifest.build.bins.screencast_bridge;
+  const includes = ws.include.flatMap((name) => ["-I", resolve(HERE, "..", name)]);
+  const sources = ws.src.filter((name) => name.startsWith("bridge/ws/")).map((name) => resolve(HERE, "..", name));
+  const sanitizer = process.env.TG_SCREENCAST_SANITIZE === "1" ? ["-g", "-fsanitize=address,undefined", "-fno-omit-frame-pointer"] : [];
+  execFileSync("cc", [...cc, ...sanitizer, ...ws.cflags, ...includes, "-o", BIN, resolve(HERE, "bridge_test.c"), resolve(HERE, "../bridge/net.c"), resolve(HERE, "../bridge/net_ask.c"), ...sources]);
   execFileSync("cc", [...cc, "-o", DRONE, resolve(HERE, "drone_test.c")]);
 });
 after(() => rmSync(TMP, { recursive: true, force: true }));
@@ -448,4 +454,265 @@ test("a session process that survives SIGKILL keeps the bridge, and the rest of 
 
 test("the drone source keeps its average rate with at most one frame of burst and stops without the fallback", () => {
   assert.equal(execFileSync(DRONE, { timeout: 30000, stdio: ["ignore", "pipe", "ignore"] }).toString().trim(), "drone source ok");
+});
+
+// Strict loopback-only browser-style WebSocket client. Unlike a browser, a host
+// test can deliberately supply the wrong Origin, invalid token, or mask.
+const wsPort = 47803;
+const wsOrigin = "https://viewer.example";
+const pairSecret = Buffer.alloc(32, 0x5a); // synthetic test credential only
+const pairDigest = createHash("sha256").update(pairSecret).digest("base64url");
+function pairLaunch(g: ReturnType<typeof goggles>, extraEnv: Record<string, string> = {}) {
+  return spawn(BIN, ["--serve", "--network-ws", pairDigest, wsOrigin, "fixture.local"], {
+    env: { ...g.env, ...extraEnv, TG_LAUNCHED_BY: "request" }, stdio: "ignore",
+  });
+}
+function wsRecord(tag: string, body = Buffer.alloc(0)) {
+  const b = Buffer.alloc(8 + body.length);
+  b.writeUInt32BE(b.length - 4); b.write(tag, 4, "ascii"); body.copy(b, 8);
+  return b;
+}
+class FixtureSocket {
+  private remaining: Buffer = Buffer.alloc(0);
+  private readonly stream;
+  constructor(readonly socket: ReturnType<typeof connect>) {
+    socket.setTimeout(5000, () => socket.destroy(new Error("fixture socket deadline")));
+    this.stream = socket[Symbol.asyncIterator]();
+  }
+  async take(n: number) {
+    while (this.remaining.length < n) {
+      const r = await this.stream.next();
+      if (r.done) throw new Error("fixture peer closed");
+      this.remaining = Buffer.concat([this.remaining, r.value as Buffer]);
+    }
+    const b = this.remaining.subarray(0, n);
+    this.remaining = this.remaining.subarray(n);
+    return b;
+  }
+  async upgrade(origin = wsOrigin, host = `${loop}:${wsPort}`) {
+    const key = Buffer.alloc(16, 0x3f).toString("base64");
+    this.socket.write(
+      `GET /v1/cast HTTP/1.1\r\nHost: ${host}\r\nOrigin: ${origin}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Protocol: tg-screencast.v5\r\n\r\n`);
+    let head = "";
+    while (!head.endsWith("\r\n\r\n") && head.length < 4096) head += (await this.take(1)).toString("ascii");
+    if (head.startsWith("HTTP/1.1 101")) {
+      assert.match(head, /Sec-WebSocket-Protocol: tg-screencast\.v5/i);
+      assert.ok(head.includes(createHash("sha1").update(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64")));
+    }
+    return head;
+  }
+  send(data: Uint8Array, opcode = 2, masked = true, fin = true) {
+    assert.ok(data.length < 126);
+    const mask = Buffer.from([1, 2, 3, 4]);
+    const b = Buffer.alloc(2 + (masked ? 4 : 0) + data.length);
+    b[0] = (fin ? 0x80 : 0) | opcode; b[1] = (masked ? 0x80 : 0) | data.length;
+    if (masked) mask.copy(b, 2);
+    for (let i = 0; i < data.length; i++) b[2 + (masked ? 4 : 0) + i] = data[i]! ^ (masked ? mask[i % 4]! : 0);
+    this.socket.write(b);
+  }
+  async message() {
+    const parts: Buffer[] = [];
+    let opcode = -1;
+    for (let i = 0; i < 2048; i++) {
+      const h = await this.take(2), op = h[0]! & 15;
+      let n = h[1]! & 127;
+      assert.equal(h[1]! & 128, 0);
+      if (n === 126) n = (await this.take(2)).readUInt16BE();
+      else if (n === 127) n = Number((await this.take(8)).readBigUInt64BE());
+      assert.ok(n <= 4194580);
+      const b = await this.take(n);
+      if (op >= 8) { if (op === 9) this.send(b, 10); else return { opcode: op, data: b }; continue; }
+      if (opcode < 0) opcode = op; else assert.equal(op, 0);
+      parts.push(b);
+      if (h[0]! & 128) return { opcode, data: Buffer.concat(parts) };
+    }
+    throw new Error("too many WS fragments");
+  }
+  async record(tag: string) {
+    for (let i = 0; i < 1000; i++) {
+      const { opcode, data } = await this.message();
+      assert.equal(opcode, 2, `expected ${tag}, got WS opcode ${opcode}`);
+      assert.equal(data.readUInt32BE(), data.length - 4);
+      if (data.toString("ascii", 4, 8) === tag) return data.subarray(8);
+    }
+    throw new Error(`missing ${tag}`);
+  }
+}
+async function wsConnect(socks: ReturnType<typeof connect>[]) {
+  const socket = connect(wsPort, loop);
+  socks.push(socket);
+  await once(socket, "connect");
+  return new FixtureSocket(socket);
+}
+async function rawFrame(port: number, socks: ReturnType<typeof connect>[], nonce = 723) {
+  const socket = connect(port, loop);
+  socks.push(socket);
+  await once(socket, "connect");
+  const w = new FixtureSocket(socket);
+  socket.write(hello(nonce, { format: "h264" }));
+  for (let i = 0; i < 100; i++) {
+    const pre = await w.take(8);
+    const data = await w.take(pre.readUInt32BE() - 4);
+    if (pre.toString("ascii", 4, 8) === "FRAM") { assert.ok(data.length > 12); return socket; }
+  }
+  throw new Error("no raw frame");
+}
+
+test("experimental WS is off by default; pairing cannot take over a running legacy bridge", { timeout: 15000 }, async () => {
+  const [port] = await freePorts(1);
+  const g = goggles(); g.save(port, null);
+  const bridge = g.serve(), exited = once(bridge, "exit"), socks: ReturnType<typeof connect>[] = [];
+  try {
+    await g.until("startup", () => existsSync(g.ready));
+    const socket = connect(wsPort, loop); socks.push(socket);
+    await assert.rejects(once(socket, "connect"), { code: "ECONNREFUSED" });
+    const raw = await rawFrame(port, socks);
+    const candidate = pairLaunch(g);
+    assert.equal((await once(candidate, "exit"))[0], 1);
+    assert.equal(Number(readFileSync(g.ready, "utf8")), bridge.pid);
+    assert.match(g.logText(), /stop the existing Screen Cast bridge/);
+    assert.ok(!raw.destroyed);
+    raw.destroy();
+  } finally { for (const s of socks) s.destroy(); bridge.kill(); await exited; }
+});
+
+test("actual child WS pairs once, rejects wrong Origin/token, transfers exact v5 records, releases legacy caster", { timeout: 25000 }, async () => {
+  const [port] = await freePorts(1);
+  const g = goggles(); g.save(port, null);
+  const bridge = pairLaunch(g), exited = once(bridge, "exit"), socks: ReturnType<typeof connect>[] = [];
+  try {
+    await g.until("startup", () => existsSync(g.ready));
+    const denied = await wsConnect(socks);
+    assert.match(await denied.upgrade("https://other.example"), /^HTTP\/1.1 403/);
+    denied.socket.destroy();
+    await g.until("wrong origin child reaped", () => g.logText().includes("exited with"));
+    const wrong = await wsConnect(socks);
+    assert.match(await wrong.upgrade(), /^HTTP\/1.1 101/);
+    wrong.send(wsRecord("PAIR", Buffer.alloc(32, 0x11)));
+    const refusal = await wrong.message();
+    assert.equal(refusal.opcode, 8); assert.equal(refusal.data.readUInt16BE(), 1008);
+    wrong.socket.destroy();
+    await g.until("wrong token child reaped", () => (g.logText().match(/exited with/g) ?? []).length >= 2);
+    const good = await wsConnect(socks);
+    assert.match(await good.upgrade(wsOrigin, "fixture.local:47803"), /^HTTP\/1.1 101/);
+    good.send(wsRecord("PAIR", pairSecret));
+    assert.equal((await good.record("PAOK")).length, 0);
+    good.send(hello(724, { format: "h264" }));
+    const info = await good.record("INFO");
+    assert.equal(info.readUInt32BE(0), 5); assert.equal(info.readUInt32BE(4), 724);
+    assert.ok((await good.record("FRAM")).length > 12);
+    good.send(wsRecord("PING", Buffer.alloc(8, 0xef)));
+    assert.deepEqual((await good.record("PONG")).subarray(0, 8), Buffer.alloc(8, 0xef));
+    good.send(wsRecord("QUIT"));
+    assert.match((await good.record("DONE")).toString(), /PC quit/);
+    good.socket.destroy();
+    await g.until("paired child reaped", () => (g.logText().match(/exited with/g) ?? []).length >= 3);
+    const replay = connect(wsPort, loop); socks.push(replay);
+    await assert.rejects(once(replay, "connect"), { code: "ECONNREFUSED" });
+    const raw = await rawFrame(port, socks); raw.destroy();
+    assert.ok(!g.logText().includes(pairSecret.toString("hex")));
+    assert.ok(!g.logText().includes(pairDigest));
+  } finally { for (const s of socks) s.destroy(); bridge.kill(); await exited; }
+});
+
+test("raw TCP and paired WS share one caster; closing WS never releases the raw owner's slot", { timeout: 20000 }, async () => {
+  const [port] = await freePorts(1);
+  const g = goggles(); g.save(port, null);
+  const bridge = pairLaunch(g), exited = once(bridge, "exit"), socks: ReturnType<typeof connect>[] = [];
+  try {
+    await g.until("startup", () => existsSync(g.ready));
+    const raw = await rawFrame(port, socks);
+    const ws = await wsConnect(socks);
+    assert.match(await ws.upgrade(), /^HTTP\/1.1 101/);
+    ws.send(wsRecord("PAIR", pairSecret)); await ws.record("PAOK");
+    ws.send(hello(725, { format: "h264" }));
+    await ws.record("INFO");
+    assert.match((await ws.record("DONE")).toString(), /another PC is already casting/);
+    ws.socket.destroy();
+    await g.until("WS child reaped", () => g.logText().includes("exited with"));
+    const second = connect(port, loop); socks.push(second); await once(second, "connect");
+    const client = new FixtureSocket(second); second.write(hello(726, { format: "h264" }));
+    const first = await client.take(8); assert.equal(first.toString("ascii", 4, 8), "INFO");
+    await client.take(first.readUInt32BE() - 4);
+    const done = await client.take(8); assert.equal(done.toString("ascii", 4, 8), "DONE");
+    assert.match((await client.take(done.readUInt32BE() - 4)).toString(), /another PC is already casting/);
+    raw.destroy(); second.destroy();
+    await g.until("raw owner gone", () => (g.logText().match(/exited with/g) ?? []).length >= 3);
+    const next = await rawFrame(port, socks); next.destroy();
+  } finally { for (const s of socks) s.destroy(); bridge.kill(); await exited; }
+});
+
+test("the actual WS child relays an exact maximum record and terminates when the Network grant is lost", { timeout: 25000 }, async () => {
+  const [port] = await freePorts(1);
+  const g = goggles(); g.save(port, null);
+  const bridge = pairLaunch(g, { TG_TEST_WS_MAX_AU: "1" }), exited = once(bridge, "exit"), socks: ReturnType<typeof connect>[] = [];
+  try {
+    await g.until("startup", () => existsSync(g.ready));
+    const ws = await wsConnect(socks);
+    assert.match(await ws.upgrade(), /^HTTP\/1.1 101/);
+    ws.send(wsRecord("PAIR", pairSecret)); await ws.record("PAOK");
+    ws.send(hello(727, { format: "h264" })); await ws.record("INFO");
+    const frame = await ws.record("FRAM");
+    assert.equal(frame.length + 8, 4194580);
+    assert.deepEqual(frame.subarray(12, 20), Buffer.from([0, 0, 0, 1, 0x67, 1, 2, 3]));
+    // Link grant loss, not an abrupt externally simulated peer crash. The supervisor must
+    // terminate even if the client now stops reading in the middle of a large output record.
+    writeFileSync(join(g.dir, "network/status"), "printf 'state=down\\npid=0\\nstart=0\\n'\n");
+    await g.until("bridge stopped after link loss", () => bridge.exitCode !== null, 8000);
+    assert.equal((await exited)[0], 0);
+    assert.ok(!existsSync(g.ready));
+    assert.equal(g.status(), "");
+    assert.match(g.logText(), /network mod does not confirm the link/);
+    for (const p of [port, wsPort]) {
+      const probe = connect(p, loop); socks.push(probe);
+      await assert.rejects(once(probe, "connect"), { code: "ECONNREFUSED" });
+    }
+  } finally {
+    for (const s of socks) s.destroy();
+    if (bridge.exitCode === null && bridge.signalCode === null) bridge.kill();
+    await exited;
+  }
+});
+
+test("unused 60-second pairing listener expires while the original raw TCP service stays ready", { timeout: 75000 }, async () => {
+  const [port] = await freePorts(1);
+  const g = goggles(); g.save(port, null);
+  const bridge = pairLaunch(g), exited = once(bridge, "exit"), socks: ReturnType<typeof connect>[] = [];
+  try {
+    await g.until("startup", () => existsSync(g.ready));
+    await pause(61500);
+    const expired = connect(wsPort, loop); socks.push(expired);
+    await assert.rejects(once(expired, "connect"), { code: "ECONNREFUSED" });
+    assert.equal(Number(readFileSync(g.ready, "utf8")), bridge.pid);
+    const raw = await rawFrame(port, socks); raw.destroy();
+  } finally { for (const s of socks) s.destroy(); bridge.kill(); await exited; }
+});
+
+test("the actual WS child limits zero-length fragments and control-frame floods before a source can start", { timeout: 15000 }, async () => {
+  const [port] = await freePorts(1);
+  const g = goggles(); g.save(port, null);
+  const bridge = pairLaunch(g), exited = once(bridge, "exit"), socks: ReturnType<typeof connect>[] = [];
+  try {
+    await g.until("startup", () => existsSync(g.ready));
+    const fragmented = await wsConnect(socks);
+    assert.match(await fragmented.upgrade(), /^HTTP\/1.1 101/);
+    fragmented.send(Buffer.alloc(0), 2, true, false);
+    for (let i = 0; i < 17; i++) fragmented.send(Buffer.alloc(0), 0, true, false);
+    await assert.rejects(fragmented.message());
+    fragmented.socket.destroy();
+    await g.until("fragmenting child gone", () => g.logText().includes("exited with"));
+    const flood = await wsConnect(socks);
+    assert.match(await flood.upgrade(), /^HTTP\/1.1 101/);
+    for (let i = 0; i < 65; i++) flood.send(Buffer.alloc(0), 10);
+    await assert.rejects(flood.message());
+    flood.socket.destroy();
+    await g.until("flood child gone", () => (g.logText().match(/exited with/g) ?? []).length >= 2);
+    assert.ok(!g.logText().includes("casting the liveview stream"));
+    const good = await wsConnect(socks);
+    assert.match(await good.upgrade(), /^HTTP\/1.1 101/);
+    good.send(wsRecord("PAIR", pairSecret)); await good.record("PAOK");
+    good.send(hello(728, { format: "h264" })); await good.record("INFO");
+    assert.ok((await good.record("FRAM")).length > 12);
+    good.socket.destroy();
+  } finally { for (const s of socks) s.destroy(); bridge.kill(); await exited; }
 });

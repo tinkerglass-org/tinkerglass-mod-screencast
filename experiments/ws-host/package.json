@@ -1,0 +1,13 @@
+{
+  "name": "screencast-host-ws-experiment",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test smoke.test.mjs"
+  },
+  "dependencies": {
+    "playwright-core": "1.65.0",
+    "ws": "8.23.4"
+  }
+}
