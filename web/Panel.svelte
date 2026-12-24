@@ -10,6 +10,7 @@
   import { Health, type Snapshot } from "./health.ts";
   import { canDecodeH264, H264_UNSUPPORTED, H264Player } from "./player.ts";
   import { nv12Size, nv12ToRgba } from "./nv12.ts";
+  import { portError } from "./settings.ts";
   import { PIXFMT, type Format, type Info } from "./wire.ts";
 
   let { client }: { client: PanelClient } = $props();
@@ -26,6 +27,8 @@
   let info = $state<Info | null>(null);
   let starting = $state(false);
   let note = $state("");
+  let discovering = $state(false);
+  let foundEndpoint = $state("");
   let canvas: HTMLCanvasElement | undefined = $state();
   const health = new Health(true);
   let snap = $state<Snapshot | null>(null);
@@ -102,6 +105,21 @@
     }
   }
   const stop = () => cast?.stop("stopped");
+  async function discoverOnWifi() {
+    if (!client.launchHost || discovering) return;
+    discovering = true;
+    foundEndpoint = "";
+    try {
+      const { discovery_port: port } = await client.getConfig();
+      const program = await client.launchHost(["--find", ...(port && !portError(port) ? [`--discovery-port=${port}`] : [])]);
+      const [found, log] = await Promise.all([program.stdout, program.stderr].map((s) => new Response(s).text()));
+      foundEndpoint = found.trim() || log.trim().split("\n").at(-1)!;
+    } catch (e) {
+      foundEndpoint = e instanceof Error ? e.message : String(e);
+    } finally {
+      discovering = false;
+    }
+  }
   const pick = (f: Format) => { format = f; try { localStorage.setItem(FORMAT_KEY, f); } catch { /* not kept */ } };
   onDestroy(() => { destroyed = true; clearInterval(tick); pending?.abort(); void cast?.stop("page left"); player?.close(); });
 </script>
@@ -151,6 +169,12 @@
   <canvas bind:this={canvas} class:hidden={!cast} aria-label="The goggles' video"></canvas>
   {#if format === "h264" && !h264Ok && !cast}<div class="small muted">{H264_UNSUPPORTED}</div>{/if}
   {#if note}<div class="small muted" role="status">{note}</div>{/if}
+  {#if client.launchHost}
+    <div class="row small">
+      <button onclick={discoverOnWifi} disabled={discovering}>{discovering ? "Searching…" : "Discover on Wi-Fi"}</button>
+      {#if foundEndpoint}<span class="muted mono">{foundEndpoint}</span>{/if}
+    </div>
+  {/if}
 </div>
 <Listeners {client} />
 

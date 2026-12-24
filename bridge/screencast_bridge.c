@@ -7,9 +7,9 @@
  *                                                                          │
  *                                       a link stream (core.link), or TCP over the network mod's link
  *
- * Started by a launch request (tg screencast, the web panel, both through the control link): USB;
- * with --network (tg screencast --serve) the network's link or, when none is up, nothing; with --stop
- * (tg screencast --stop) it only stops a running bridge; or by a press on its page in More → tinkerglass → Mods ($TG_LAUNCHED_BY=menu): it stops a running bridge, or else serves on
+ * Started by a launch request (tg run screencast, the web panel, both through the control link): USB;
+ * with --network (tg run screencast --serve) the network's link or, when none is up, nothing; with --stop
+ * (tg run screencast --stop) it only stops a running bridge; or by a press on its page in More → tinkerglass → Mods ($TG_LAUNCHED_BY=menu): it stops a running bridge, or else serves on
  * the network mod's link when it is up or coming up (the Network switch), else USB. A bridge holds
  * $TG_RUN_DIR/bridge.lock for its lifetime; one that starts asks the holder to exit first.
  * USB: it offers a link stream (tg_stream.h: StreamOpen "screencast" on a link interface or over
@@ -1102,7 +1102,7 @@ static int serve_net(net_link_t link) {
     return rc;
 }
 
-/* A launch that fails before it has a log of its own says so in the running bridge's, where tg screencast --serve
+/* A launch that fails before it has a log of its own says so in the running bridge's, where tg run screencast --serve
  * looks for it (stderr goes nowhere from the menu). 1, the exit code. */
 static int launch_failed(const char *fmt, ...) {
     char why[300];
@@ -1127,7 +1127,7 @@ int main(int argc, char **argv) {
         return 2;
     }
     /* A tap in the menu stops a running bridge, or starts one on the network link when the network mod has one to
-     * give. A launch request (tg screencast, the panel, also those of older versions) starts one for USB, replacing
+     * give. A launch request (tg run screencast, the panel, also those of older versions) starts one for USB, replacing
      * a running one; with --network it serves the network link or fails (no USB), with --stop it only stops one. */
     const char *by = getenv("TG_LAUNCHED_BY");
     int tap = by && !strcmp(by, "menu");

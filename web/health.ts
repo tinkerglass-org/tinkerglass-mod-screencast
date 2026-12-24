@@ -1,5 +1,5 @@
 // What a PC knows about a running Screen Cast: rates, frame sizes, drops, latency, the state the
-// stream is in. Pure (a clock is passed in); the panel draws a Snapshot, `tg screencast` prints
+// stream is in. Pure (a clock is passed in); the panel draws a Snapshot, `tg run screencast` prints
 // healthLine() of it.
 import { PIXFMT, type Info, type Stat } from "./wire.ts";
 
