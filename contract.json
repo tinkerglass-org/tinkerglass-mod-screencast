@@ -1,0 +1,9 @@
+{
+  "$comment": "Screen Cast's own values. docs/mods.md \"A mod's own contract\".",
+  "screencast": {
+    "$comment": "network_mod: 1 where the Network mod gives the bridge its link (mod.json requires it there). 0 where there is none, as on the Goggles N3, which have no Wi-Fi: a press on the switch then serves the loopback address, for adb forward.",
+    "network_mod": { "zv902": 1, "zv300": 0 },
+    "local_interface": "lo",
+    "local_address": "127.0.0.1"
+  }
+}

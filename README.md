@@ -174,6 +174,34 @@ active and the bridge logs the reason; choose a free port instead.
 - Host tests: `test/net.test.ts` (discovery and the listener), `test/net_client.test.ts` (the PC
   side), `test/net_ask.test.ts` (reading the Network mod's link with `network status`, against its program); `test/bridge.test.ts` covers `--network` and `--stop`, `host/cli/test/serve.test.ts` the CLI side.
 
+## Over ADB, without a network
+
+Goggles without Wi-Fi (the Goggles N3) serve the network stream on their own loopback address, and `adb
+forward` brings it to the PC. In a build for goggles without the Network mod (`network_mod` in
+[contract.json](contract.json)) the switch on Screen Cast's page starts it:
+
+```sh
+# on the goggles: Screen Cast on; on the PC:
+adb forward tcp:47800 tcp:47800
+tg screencast --host=127.0.0.1                      # or any viewer of the wire format below
+adb forward --remove tcp:47800                      # when you are done
+```
+
+On any goggles a launch request with `--local` does the same as that switch. It serves like the network
+listener: viewers may come and go, one casts at a time, and it leaves after 30 minutes without a viewer. `port`
+changes live too, but a forward stays on the old port: make a new one after a change. There is no discovery.
+The bridge allows every NV12 size here, as over USB; `tg screencast --host` still asks for `--scale=4`.
+Every program on the PC, and on the goggles, can open the port while it serves.
+
+The link stream, which the panel and `tg screencast` over USB use, is not expected to work on the N3: read from its
+policy, the ADB shell's domain may not connect to a socket of `dji_services`.
+
+**Status**: host-tested only, nothing here has run on goggles. For the N3 (01.00.0900), read but not tried: its
+SELinux policy lets `dji_services` listen on a TCP port, and its media server logs the `liveview` channel under the
+Goggles 3's name with a `buffer_size` of 456 instead of 816 (`liveview` of `zv300` in tinkerglass'
+`contract/firmware.json`). When the channel does not open, the viewer gets the reason (`liveview: channel … is not
+available`). `platforms` lists the N3 only once a viewer has shown its picture.
+
 ## Wire format
 
 In [bridge/bridge.h](bridge/bridge.h): length-prefixed records with a 4-byte tag. The PC sends
