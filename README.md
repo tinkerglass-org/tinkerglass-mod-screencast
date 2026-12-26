@@ -198,11 +198,12 @@ Every program on the PC, and on the goggles, can open the port while it serves.
 The link stream, which the panel and `tg screencast` over USB use, is not expected to work on the N3: read from its
 policy, the ADB shell's domain may not connect to a socket of `dji_services`.
 
-**Status**: tested on one Goggles N3 (01.00.0900, SELinux enforcing, 2026-12-26, no drone linked) with `tg` on Linux:
-the switch on and off, 1920x1080 H.264 at 58 to 60 fps for 30 s, reconnecting, a stop during a cast, `port` changed
+**Status**: tested on one Goggles N3 (01.00.0900, SELinux enforcing, 2026-12-26) with `tg` on Linux:
+the switch on and off, 1920x1080 H.264 at 58 to 60 fps for 30 s, a linked O4 air unit's video at 30 fps, reconnecting, a stop during a cast, `port` changed
 while serving, and the forward removed and made again. The media server there registers the `liveview` channel with
-a `buffer_size` of 456 (`liveview` of `zv300` in tinkerglass' `contract/firmware.json`). **Not tested**: a linked
-drone, the drone's own picture (`--source=drone`), other N3 firmware, and `--local` on the Goggles 3. `platforms`
+a `buffer_size` of 456 (`liveview` of `zv300` in tinkerglass' `contract/firmware.json`). **Does not work** there:
+the drone's own picture (`--source=drone`), which gave no frame with that air unit linked; the cast ends and says so.
+**Not tested**: other N3 firmware, and `--local` on the Goggles 3. `platforms`
 does not list the N3 yet: that needs a tinkerglass with these values.
 
 ## Wire format
