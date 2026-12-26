@@ -44,7 +44,8 @@ that connects to the port gets the video; on a shared computer use ffplay, `--ou
 any N/fps seconds carry at most N+1 frames, and from the source's 20 ms grid the gaps between
 frames vary (at 30 fps about 20 or 40 ms). The bridge answers
 INFO only after the first frame is in, so it carries the real size, and ends the session with
-"no video within 3 s" when neither channel delivers (drone off, no link).
+"no video within 3 s" when neither channel delivers (drone off, no link, or on the N3
+**Camera View Recording** on in DJI's settings).
 
 `--source=liveview` takes neither: the stream has the size and rate the goggles encode it at,
 and `tg screencast` refuses `--scale` and `--fps` with it. It is a
@@ -201,8 +202,9 @@ policy, the ADB shell's domain may not connect to a socket of `dji_services`.
 **Status**: tested on one Goggles N3 (01.00.0900, SELinux enforcing, 2026-12-26) with `tg` on Linux:
 the switch on and off, 1920x1080 H.264 at 58 to 60 fps for 30 s, a linked O4 air unit's video at 30 fps, reconnecting, a stop during a cast, `port` changed
 while serving, and the forward removed and made again. The media server there registers the `liveview` channel with
-a `buffer_size` of 456 (`liveview` of `zv300` in tinkerglass' `contract/firmware.json`). **Does not work** there:
-the drone's own picture (`--source=drone`), which gave no frame with that air unit linked; the cast ends and says so.
+a `buffer_size` of 456 (`liveview` of `zv300` in tinkerglass' `contract/firmware.json`). The drone's own
+picture (`--source=drone`) needs **Camera View Recording** switched off in DJI's settings: the N3 feeds that channel only
+then. Off, it gave 360x270 at about 30 fps for 5 s; on, no frame, and the cast ends and says so.
 **Not tested**: other N3 firmware, and `--local` on the Goggles 3. `platforms`
 does not list the N3 yet: that needs a tinkerglass with these values.
 
