@@ -8,7 +8,8 @@ import { connect, createServer, type AddressInfo } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as pause } from "node:timers/promises";
-import { hello, Reader } from "../web/wire.ts";
+import { hello, press, Reader } from "../web/wire.ts";
+import { genModHeader } from "../../../host/cli/src/gen.ts";
 import { device } from "../../../host/core/src/contract.ts";
 import { linuxC } from "../../../host/testing.ts";
 import { tmpDir } from "../../../host/leftovers.ts";
@@ -19,11 +20,18 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "../../..");
 const TMP = tmpDir("screencast-bridge-");
 const BIN = join(TMP, "bridge");
+const BIN_N3 = join(TMP, "bridge-n3");
 const DRONE = join(TMP, "drone");
 before(() => {
   const cc = ["-O1", "-Wall", "-Wextra", "-Werror", "-std=gnu11", "-pthread", "-I", resolve(HERE, "../bridge"),
     "-I", join(ROOT, "device/sdk")];
-  execFileSync("cc", [...cc, "-o", BIN, resolve(HERE, "bridge_test.c"), resolve(HERE, "../bridge/net.c"), resolve(HERE, "../bridge/net_ask.c")]);
+  const own = ["-I", resolve(HERE, "../gen")];
+  execFileSync("cc", [...cc, ...own, "-o", BIN, resolve(HERE, "bridge_test.c"), resolve(HERE, "../bridge/net.c"), resolve(HERE, "../bridge/net_ask.c"), resolve(HERE, "../bridge/keys.c")]);
+  // the build for goggles without the Network mod (the Goggles N3)
+  mkdirSync(join(TMP, "gen"));
+  const contract = JSON.parse(readFileSync(resolve(HERE, "../contract.json"), "utf8"));
+  writeFileSync(join(TMP, "gen/tg_screencast_contract.h"), genModHeader("screencast", contract, "zv300"));
+  execFileSync("cc", [...cc, "-I", join(TMP, "gen"), "-o", BIN_N3, resolve(HERE, "bridge_test.c"), resolve(HERE, "../bridge/net.c"), resolve(HERE, "../bridge/net_ask.c"), resolve(HERE, "../bridge/keys.c")]);
   execFileSync("cc", [...cc, "-o", DRONE, resolve(HERE, "drone_test.c")]);
 });
 after(() => rmSync(TMP, { recursive: true, force: true }));
@@ -448,4 +456,81 @@ test("a session process that survives SIGKILL keeps the bridge, and the rest of 
 
 test("the drone source keeps its average rate with at most one frame of burst and stops without the fallback", () => {
   assert.equal(execFileSync(DRONE, { timeout: 30000, stdio: ["ignore", "pipe", "ignore"] }).toString().trim(), "drone source ok");
+});
+
+/** a viewer's first record after INFO */
+async function firstFrame(port: number, nonce: number): Promise<string> {
+  const c = connect(port, loop);
+  try {
+    await once(c, "connect");
+    const reader = new Reader(nonce);
+    const seen = new Promise<string>((ok) => c.on("data", (b: Buffer) => {
+      for (const m of reader.push(new Uint8Array(b))) if (m.type === "done" || m.type === "frame") ok(m.type === "done" ? m.reason : "frame");
+    }));
+    c.write(hello(nonce, { format: "h264" }));
+    return await Promise.race([seen, pause(5000, "nothing", { ref: false })]);
+  } finally { c.destroy(); }
+}
+
+test("--local serves the loopback address without the network mod: viewers reconnect, the port stays, no discovery", { timeout: 30000 }, async () => {
+  const [port, next, discovery] = await freePorts(3);
+  const g = goggles();
+  const asked = join(g.dir, "asked");
+  writeFileSync(g.env.TG_NETWORK_BIN, `#!/bin/sh\ntouch ${asked}\nexit 1\n`, { mode: 0o700 });
+  g.save(port, discovery);
+  const bridge = spawn(BIN, ["--serve", "--local"], { env: { ...g.env, TG_LAUNCHED_BY: "request" }, stdio: "ignore" });
+  const exited = once(bridge, "exit");
+  try {
+    await g.until("startup", () => existsSync(g.ready));
+    assert.match(g.logText(), /mode adb \(asked\)/);
+    assert.match(g.logText(), new RegExp(`listening on ${loop} TCP ${port}$`, "m"));
+    await g.until("Home: waiting", () => g.status().includes(`value=ADB\ndetail=Waiting for a viewer (adb forward to ${port})\n`));
+    for (const nonce of [1, 2]) {
+      let got = "";
+      for (let i = 0; i < 20 && got !== "frame"; i++) got = await firstFrame(port, nonce * 100 + i);
+      assert.equal(got, "frame", g.logText());
+    }
+    g.save(next, discovery);
+    await pause(2 * device.network.hold_poll_ms + 1000);   // where the network listener would have moved
+    assert.doesNotMatch(g.logText(), new RegExp(`TCP ${next}`));
+    assert.equal(await firstFrame(port, 300), "frame", "the forward still reaches it");
+    assert.doesNotMatch(g.logText(), /discovery on UDP/);
+    assert.ok(!existsSync(asked), "the network program is never run");
+  } finally {
+    bridge.kill();
+    assert.equal((await exited)[0], 0);
+  }
+});
+
+test("goggles without the network mod: a tap serves for adb forward, a second one stops it, --network says why not", { timeout: 20000 }, async () => {
+  const [port] = await freePorts(1);
+  const g = goggles();
+  g.save(port, null);
+  const run = (by: string, ...args: string[]) => spawn(BIN_N3, ["--serve", ...args], { env: { ...g.env, TG_LAUNCHED_BY: by }, stdio: "ignore" });
+  const bridge = run("menu");
+  const exited = once(bridge, "exit");
+  try {
+    await g.until("startup", () => existsSync(g.ready));
+    assert.match(g.logText(), /mode adb$/m);
+    assert.equal(await firstFrame(port, 7), "frame", g.logText());
+    // what a web page can make a browser send: an HTTP request or a TURN one, a viewer's records inside
+    for (const start of [Buffer.from("POST / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"), Buffer.from([0, 3, 0, 60, 0x21, 0x12, 0xa4, 0x42])]) {
+      const page = connect(port, loop);
+      let got = 0;
+      page.on("data", (b: Buffer) => { got += b.length; }).on("error", () => {});   // closed unread: a reset
+      const closed = once(page, "close", { signal: AbortSignal.timeout(3000) });
+      page.write(Buffer.concat([start, hello(8, { format: "h264" }), press("UP")]));
+      await closed;
+      assert.equal(got, 0, "no answer at all");
+    }
+    assert.equal(g.logText().split("not a Screen Cast viewer").length, 3, g.logText());
+    assert.equal((await once(run("menu"), "exit", { signal: AbortSignal.timeout(10000) }))[0], 0);
+    assert.equal((await exited)[0], 0);
+  } finally {
+    if (bridge.exitCode === null && bridge.signalCode === null) bridge.kill();
+    await exited;
+  }
+  for (const by of ["request", "menu"])
+    assert.equal((await once(run(by, "--network"), "exit", { signal: AbortSignal.timeout(5000) }))[0], 1, by);
+  assert.match(g.logText(), /not serving: these goggles have no Network mod/);
 });

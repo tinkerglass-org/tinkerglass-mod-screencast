@@ -44,7 +44,8 @@ that connects to the port gets the video; on a shared computer use ffplay, `--ou
 any N/fps seconds carry at most N+1 frames, and from the source's 20 ms grid the gaps between
 frames vary (at 30 fps about 20 or 40 ms). The bridge answers
 INFO only after the first frame is in, so it carries the real size, and ends the session with
-"no video within 3 s" when neither channel delivers (drone off, no link).
+"no video within 3 s" when neither channel delivers (drone off, no link, or on the N3
+**Camera View Recording** on in DJI's settings).
 
 `--source=liveview` takes neither: the stream has the size and rate the goggles encode it at,
 and `tg screencast` refuses `--scale` and `--fps` with it. It is a
@@ -70,6 +71,38 @@ frame for 1 s), ended (with the reason). `tg screencast` prints the same as one 
 The logic is [web/health.ts](web/health.ts), tested in `test/health.test.ts`; `test/cast.test.ts`
 runs a whole session against a recorded stream (`web/replay.ts`), which is also what the web
 app's `?demo=cast` plays (docs/dev.md).
+
+## Control from the panel (experimental)
+
+With the H.264 liveview running, the panel has a switch under the picture,
+**Control the goggles**. It is off at the start of every cast, so a stray click presses nothing. While it is on, the picture takes:
+
+| On the picture | Button |
+|---|---|
+| swipe up, down, left, right | the joystick pushed that way, once |
+| click | OK |
+| right-click (or a long touch) | Back |
+
+A short or diagonal drag does nothing. These are presses of the goggles' own buttons, so they do what the
+buttons do at that moment, also in flight. Where on the picture you click makes no difference.
+
+The panel sends a `KEY_` record on its stream and the bridge writes the press into the input device of
+that button ([bridge/keys.c](bridge/keys.c)). It refuses with a `KEYE` record, whose reason the panel
+shows, over the network, where the stream has no password, and with the drone source, whose picture shows
+no menus. At most 4 presses wait; more are left out.
+
+**Allow input** in Screen Cast's settings must be on: in its panel in the tinkerglass app, or in the tinkerglass console on
+the goggles. It is off by default, a viewer cannot change it, and the bridge reads it for every press. It covers USB and
+`adb forward` (the Goggles N3); the network is refused either way. The port behind `adb forward` has no password, so while
+the setting and Screen Cast are on, every program on the PC could press the buttons. A connection that does not start as a
+viewer's does is closed, so a web page open on the PC cannot. On the N3 leave **Camera View Recording** on in DJI's
+settings: without it the picture shows no menus. The panel's own stream is not expected to work on the N3 (below).
+
+**Status**: the presses are tested on one Goggles N3 (01.00.0900, SELinux enforcing, 2026-12-26) over `adb forward`, from a
+script that sends the same records: all six buttons work in DJI's menus and the tinkerglass console, and two quick presses
+moved exactly two items. **Allow input** is off after an install and refuses a press then; switched on and off in the console,
+and on in the panel, it took effect without a restart. A press while the goggles show their screensaver only wakes them.
+**Not tested**: the panel's gestures on goggles, and any of this on the Goggles 3.
 
 ## Encoder settings
 
@@ -174,12 +207,47 @@ active and the bridge logs the reason; choose a free port instead.
 - Host tests: `test/net.test.ts` (discovery and the listener), `test/net_client.test.ts` (the PC
   side), `test/net_ask.test.ts` (reading the Network mod's link with `network status`, against its program); `test/bridge.test.ts` covers `--network` and `--stop`, `host/cli/test/serve.test.ts` the CLI side.
 
+## Over ADB, without a network
+
+Goggles without Wi-Fi (the Goggles N3) serve the network stream on their own loopback address, and `adb
+forward` brings it to the PC. In a build for goggles without the Network mod (`network_mod` in
+[contract.json](contract.json)) the switch on Screen Cast's page starts it:
+
+```sh
+# on the goggles: Screen Cast on; on the PC:
+adb forward tcp:47800 tcp:47800
+tg screencast --host=127.0.0.1                      # or any viewer of the wire format below
+adb forward --remove tcp:47800                      # when you are done
+```
+
+On any goggles a launch request with `--local` does the same as that switch. It serves like the network
+listener: viewers may come and go, one casts at a time, and it leaves after 30 minutes without a viewer. It keeps
+the `port` it started with, as the forward would stay on the old one: after a change, switch Screen Cast off and on
+and make a new forward. There is no discovery. On the N3 this is the only way so far: `tg screencast --serve` asks
+for the network link, which they do not have, and nothing on the PC makes the forward for you.
+The bridge allows every NV12 size here, as over USB; `tg screencast --host` still asks for `--scale=4`.
+Every program on the PC, and on the goggles, can open the port while it serves.
+
+The link stream, which the panel and `tg screencast` over USB use, is not expected to work on the N3: read from its
+policy, the ADB shell's domain may not connect to a socket of `dji_services`.
+
+**Status**: tested on one Goggles N3 (01.00.0900, SELinux enforcing, 2026-12-26) with `tg` on Linux:
+the switch on and off, 1920x1080 H.264 at 58 to 60 fps for 30 s, a linked O4 air unit's video at 30 fps, reconnecting, a stop during a cast, `port` changed
+while serving, and the forward removed and made again. The media server there registers the `liveview` channel with
+a `buffer_size` of 456 (`liveview` of `zv300` in tinkerglass' `contract/firmware.json`). The drone's own
+picture (`--source=drone`) needs **Camera View Recording** switched off in DJI's settings: the N3 feeds that channel only
+then. Off, it gave 360x270 at about 30 fps, 0.7 s after connecting; on, no frame, and the cast ends and says so.
+The setting changes the default liveview there too: on, the 1920x1080 screen with the OSD; off, the drone's picture alone,
+H.264 1440x1080 at 30 fps. For clean video on the N3 that is the better way: full size, where the drone source gets 360x270.
+**Not tested**: other N3 firmware, and `--local` on the Goggles 3. `platforms`
+does not list the N3 yet: that needs a tinkerglass with these values.
+
 ## Wire format
 
 In [bridge/bridge.h](bridge/bridge.h): length-prefixed records with a 4-byte tag. The PC sends
-`HELO` (version, a random nonce, its choices), `PING` and `QUIT`; the bridge answers `INFO`
+`HELO` (version, a random nonce, its choices), `PING`, `KEY_` (press a button) and `QUIT`; the bridge answers `INFO`
 (echoing the nonce, the actual size and rate), then `FRAM` records (with the NV12 format, one frame: Y plane, then interleaved UV, `w*h*3/2` bytes; with the H264 format, `FRAM` is one Annex-B access unit of the liveview stream),
-`PONG`, `STAT` (once a second), and `DONE` with the
+`PONG`, `STAT` (once a second), `KEYE` (why a button was not pressed), and `DONE` with the
 reason the session ended. Bytes an earlier session left in the endpoints are skipped on both
 sides: the bridge waits for a `HELO`, the PC for the `INFO` with its nonce
 ([web/wire.ts](web/wire.ts), tested in [test/wire.test.ts](test/wire.test.ts)). A later `HELO`

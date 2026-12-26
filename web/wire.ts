@@ -42,6 +42,7 @@ export type Incoming =
   | { type: "frame"; ptsUs: number; seq: number; data: Uint8Array }
   | { type: "pong"; pcUs: number; deviceUs: number }
   | { type: "stat"; stat: Stat }
+  | { type: "keyError"; reason: string }
   | { type: "done"; reason: string };
 
 function record(tag: string, body: Uint8Array): Uint8Array {
@@ -67,6 +68,17 @@ export function ping(pcUs: number): Uint8Array {
   const b = new Uint8Array(8);
   new DataView(b.buffer).setBigUint64(0, BigInt(Math.round(pcUs)));
   return record("PING", b);
+}
+
+/** The goggles' buttons, by the KEY_ record's numbers (bridge/keys.h). */
+export const KEYS = { UP: 1, DOWN: 2, LEFT: 3, RIGHT: 4, OK: 5, BACK: 6 } as const;
+export type Key = keyof typeof KEYS;
+
+/** Press and release a button of the goggles. */
+export function press(key: Key): Uint8Array {
+  const b = new Uint8Array(4);
+  new DataView(b.buffer).setUint32(0, KEYS[key]);
+  return record("KEY_", b);
 }
 
 export const quit = () => record("QUIT", new Uint8Array(0));
@@ -160,6 +172,8 @@ export class Reader {
           dropped: dv.getUint32(20), queue: dv.getUint32(24), bytes: dv.getUint32(28), minFrame: dv.getUint32(32),
           maxFrame: dv.getUint32(36), keys: dv.getUint32(40), lagUs: dv.getUint32(44), writeMaxUs: dv.getUint32(48),
         } });
+      } else if (tag === "KEYE") {
+        out.push({ type: "keyError", reason: new TextDecoder().decode(body) });
       } else if (tag === "DONE") {
         out.push({ type: "done", reason: new TextDecoder().decode(body) });
       }

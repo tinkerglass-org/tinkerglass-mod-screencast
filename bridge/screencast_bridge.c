@@ -20,7 +20,11 @@
  * interface (net.c), writes ready, and serves each connection in a process of its own, one casting
  * PC at a time, until stopped or NET_IDLE_S without a casting PC or a discovery request. The source
  * runs only while a PC is there. The bridge leaves the display
- * alone; it writes only its run dir. Wire format: bridge.h.
+ * alone; it writes only its run dir and, for a PC that asks and may (key_record), button presses into the
+ * goggles' input devices (keys.c). Wire format: bridge.h.
+ * ADB: with --local, or by a press on goggles without the Network mod, it
+ * serves the same way on the goggles' own loopback address, which `adb forward tcp:` reaches: no link to
+ * check, no discovery.
  */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -47,9 +51,11 @@
 #include <unistd.h>
 
 #include "bridge.h"
+#include "keys.h"
 #include "net.h"
 #include "net_ask.h"
 #include "tg_contract.h"
+#include "tg_screencast_contract.h"
 #include "tg_status.h"
 #include "tg_stream.h"
 
@@ -75,7 +81,8 @@ static atomic_int g_stop;              /* the session ends */
 static char g_end[160];                /* why (first reason wins) */
 static int g_cfd = -1;
 static int g_live_used;                /* DJI's client library ran in this process */
-static int g_net;
+static int g_net;                      /* serves TCP: the network link, or with g_local the loopback address */
+static int g_local;
 static int g_helo_s = FIRST_CLIENT_S;
 static int g_lock = -1;
 static atomic_int *g_kid_cast;         /* network: per session slot, shared with the session processes */
@@ -264,11 +271,18 @@ static void rx_drop(size_t n) {
     g_rx_n -= n;
 }
 
-/* Skip the bytes before a HELO (an earlier session's leftovers); its body, or -1. */
+/* Skip the bytes before a HELO (an earlier session's leftovers); its body, -1, or -2 when it is no viewer (logged). */
 static int await_hello(uint8_t body[SCREENCAST_HELO_BODY], uint64_t deadline) {
     static const uint8_t magic[8] = { 0, 0, 0, 4 + SCREENCAST_HELO_BODY, 'H', 'E', 'L', 'O' };
     size_t skipped = 0;
     while (!g_exit) {
+        /* A web page can make the browser connect to the PC's end of adb forward and put a HELO and
+         * button presses in what it sends, but not choose the first bytes. Ours are a record's length. */
+        for (size_t i = 0; g_net && !skipped && i < 3 && i < g_rx_n; i++) {
+            if (!g_rx[i]) continue;
+            vlog("not a Screen Cast viewer (a web browser?): connection refused");
+            return -2;
+        }
         size_t at = 0;
         while (at + sizeof magic <= g_rx_n && memcmp(g_rx + at, magic, sizeof magic)) at++;
         if (at + sizeof magic <= g_rx_n) {               /* a whole magic: the bytes before it are stale */
@@ -397,7 +411,21 @@ static void second_hello(const uint8_t *body) {
     if (send_info(get32(body + 4), g_w, g_h) < 0) end_session("the PC stopped reading");
 }
 
-/* PING, QUIT and a later HELO, without waiting. A QUIT followed by a HELO in what has arrived is
+static int allow_input(void);
+
+/* Whoever is on the network may watch but not press: that stream has no password. Elsewhere it is the
+ * wearer's setting, which no record of a viewer can change: every program on the PC can open the port
+ * behind adb forward. The drone's picture shows no menus, so nobody would see what a press does. */
+static void key_record(uint32_t key) {
+    char why[160];
+    if (g_net && !g_local) snprintf(why, sizeof why, "the goggles take button presses over USB only, not over the network");
+    else if (!allow_input()) snprintf(why, sizeof why, "input is off: switch on Allow input in Screen Cast's settings");
+    else if (g_pixfmt != SCREENCAST_PIXFMT_H264) snprintf(why, sizeof why, "the goggles take button presses only with the liveview");
+    else if (keys_press(key, why, sizeof why) == 0) return;
+    send_record("KEYE", (const uint8_t *)why, strlen(why), NULL, 0);
+}
+
+/* PING, KEY_, QUIT and a later HELO, without waiting. A QUIT followed by a HELO in what has arrived is
  * an earlier session's (its HELO was answered first): the later PC's cast goes on. */
 static void handle_pc(void) {
     char tag[4];
@@ -411,12 +439,19 @@ static void handle_pc(void) {
             memcpy(pong, body, 8);
             put64(pong + 8, now_us());
             if (send_record("PONG", pong, sizeof pong, NULL, 0) < 0) end_session("the PC stopped reading");
+        } else if (!memcmp(tag, "KEY_", 4) && len == 4) {
+            key_record(get32(body));
         } else if (!memcmp(tag, "QUIT", 4)) {
             quit = 1;
         } else if (!memcmp(tag, "HELO", 4) && len == SCREENCAST_HELO_BODY) {
             quit = 0;
             second_hello(body);
         }
+    }
+    char why[160];
+    if (keys_failed(why, sizeof why)) {
+        vlog("%s", why);
+        send_record("KEYE", (const uint8_t *)why, strlen(why), NULL, 0);
     }
     if (quit) end_session("the PC quit");
     if (r < 0) end_session("malformed record from the PC");
@@ -534,8 +569,9 @@ static void cast_release(int slot) {
 
 static void session(void) {
     uint8_t h[SCREENCAST_HELO_BODY];
-    if (await_hello(h, now_us() + g_helo_s * 1000000ull) < 0) {
-        vlog(g_exit ? "stopped" : "no PC within %d s", g_helo_s);
+    int hello = await_hello(h, now_us() + g_helo_s * 1000000ull);
+    if (hello < 0) {
+        if (hello == -1) vlog(g_exit ? "stopped" : "no PC within %d s", g_helo_s);
         return;
     }
     uint32_t version = get32(h), nonce = get32(h + 4), pixfmt = get32(h + 8), scale = get32(h + 12), fps = get32(h + 16);
@@ -549,7 +585,7 @@ static void session(void) {
     } else if ((pixfmt != SCREENCAST_PIXFMT_H264 && pixfmt != SCREENCAST_PIXFMT_NV12) ||
                (scale && !valid_scale(scale)) || fps > TG_LIMIT_SCREENCAST_FPS_MAX) {
         snprintf(why, sizeof why, "unsupported request: format %u, scale %u, %u fps", pixfmt, scale, fps);
-    } else if (g_net && pixfmt == SCREENCAST_PIXFMT_NV12 && (scale ? scale : DRONE_DEFAULT_SCALE) != 4) {
+    } else if (g_net && !g_local && pixfmt == SCREENCAST_PIXFMT_NV12 && (scale ? scale : DRONE_DEFAULT_SCALE) != 4) {
         snprintf(why, sizeof why, "NV12 over the network needs --scale=4");
     } else if (g_net && !cast_claim()) {
         snprintf(why, sizeof why, "another PC is already casting: one at a time");
@@ -594,6 +630,7 @@ static void session(void) {
     else vlog("casting the drone's picture, NV12 %dx%d at up to %d fps", g_w, g_h, g_fps);
     if (live) { stream_h264(); liveview_close(); }
     else { stream_nv12(); drone_close(); }
+    keys_stop();
     free(g_first.data);
     g_first.data = NULL;
     vlog("session ended: %s", g_end);
@@ -799,6 +836,7 @@ static int kids_casting(void) {
 
 static void status_net(const char *ip, int port) {
     char peers[TG_HOME_PEERS * 64] = "", detail[TG_STATUS_TEXT];
+    const char *way = g_local ? "ADB" : "LAN";
     size_t at = 0;
     int n = 0;
     for (int i = 0; i < MAX_KIDS; i++) {
@@ -810,12 +848,13 @@ static void status_net(const char *ip, int port) {
         else peers[at] = 0;
     }
     if (!n) {
-        snprintf(detail, sizeof detail, "Waiting for a viewer on %s:%d", ip, port);
-        status_put(TG_TONE_BLUE, "LAN", detail, "On", 0, "");
+        if (g_local) snprintf(detail, sizeof detail, "Waiting for a viewer (adb forward to %d)", port);
+        else snprintf(detail, sizeof detail, "Waiting for a viewer on %s:%d", ip, port);
+        status_put(TG_TONE_BLUE, way, detail, "On", 0, "");
         return;
     }
     snprintf(detail, sizeof detail, "%d watching", n);
-    status_put(TG_TONE_GREEN, "LAN", detail, "Casting", n, peers);
+    status_put(TG_TONE_GREEN, way, detail, "Casting", n, peers);
 }
 
 static void reap_kids(void) {
@@ -916,18 +955,31 @@ static int port_or(const char *key, const char *s, int def, char *bad, size_t n)
     return def;
 }
 
-/* $TG_CONFIG_FILE; a missing or malformed value keeps the default (a malformed one is logged once) */
-static void cast_config(cast_cfg_t *c) {
-    static char reported[100];
-    *c = (cast_cfg_t){ TG_CAST_NET_PORT, 1, TG_CAST_NET_DISCOVERY_PORT };
-    char path[300], text[CONFIG_MAX], v[32], bad[100] = "";
+/* $TG_CONFIG_FILE's text; 0 when there is none */
+static int conf_text(char *text, size_t cap) {
+    char path[300];
     const char *env = getenv("TG_CONFIG_FILE");
     snprintf(path, sizeof path, "%s", env && *env ? env : TG_PATH_CONFIG "/screencast.conf");
     int fd = open(path, O_RDONLY | O_CLOEXEC);
-    ssize_t n = fd < 0 ? -1 : read(fd, text, sizeof text - 1);
+    ssize_t n = fd < 0 ? -1 : read(fd, text, cap - 1);
     if (fd >= 0) close(fd);
-    if (n > 0) {
-        text[n] = 0;
+    if (n <= 0) return 0;
+    text[n] = 0;
+    return 1;
+}
+
+/* read for each press, so switching it off also stops a viewer that is connected */
+static int allow_input(void) {
+    char text[CONFIG_MAX], v[32];
+    return conf_text(text, sizeof text) && conf_value(text, "allow_input", v, sizeof v) && !strcmp(v, "1");
+}
+
+/* a missing or malformed value keeps the default (a malformed one is logged once) */
+static void cast_config(cast_cfg_t *c) {
+    static char reported[100];
+    *c = (cast_cfg_t){ TG_CAST_NET_PORT, 1, TG_CAST_NET_DISCOVERY_PORT };
+    char text[CONFIG_MAX], v[32], bad[100] = "";
+    if (conf_text(text, sizeof text)) {
         if (conf_value(text, "port", v, sizeof v)) c->port = port_or("port", v, c->port, bad, sizeof bad);
         if (conf_value(text, "discovery", v, sizeof v)) c->discovery = strcmp(v, "0") != 0;
         if (conf_value(text, "discovery_port", v, sizeof v))
@@ -995,7 +1047,9 @@ static int serve_net(net_link_t link) {
     cast_cfg_t cfg;
     vlog("%s %s, interface %s, address %s", link.link, link.mode, link.ifname, link.ip);
     cast_config(&cfg);
-    unsigned ifindex = if_nametoindex(link.ifname);
+    if (g_local) cfg.discovery = 0;
+    /* the loopback address needs no index: only discovery and the link check use it */
+    unsigned ifindex = g_local ? 1 : if_nametoindex(link.ifname);
     struct in_addr ip;
     listeners_t l = { .tcp = -1, .udp = -1 };
     if (!g_exit && ifindex && inet_pton(AF_INET, link.ip, &ip) == 1) listeners_apply(&l, link.ip, &cfg);
@@ -1007,7 +1061,7 @@ static int serve_net(net_link_t link) {
      * the link, keeps the bridge from the idle exit */
     void *shared = mmap(NULL, (MAX_KIDS + 1) * sizeof *g_kid_cast, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     if (shared == MAP_FAILED) {
-        vlog("cannot map the session state: %s", strerror(errno));
+        vlog("not serving: cannot map the session state: %s", strerror(errno));
         if (l.udp >= 0) close(l.udp);
         close(l.tcp);
         return 1;
@@ -1034,7 +1088,9 @@ static int serve_net(net_link_t link) {
          * unverified grant counts as ended: the stream has no password. The check is a child in the poll set below,
          * so nothing waits for it: accepting and discovery go on. */
         if (probe_answer(&link, &l, &cfg)) break;
-        if (now >= check && !g_probe.pid) {
+        /* the loopback address has no link to lose, and keeps the port it started with: the PC's adb forward
+         * would stay on the old one */
+        if (!g_local && now >= check && !g_probe.pid) {
             if (!net_link_matches(l.tcp, link.ifname, ifindex, ip)) {
                 vlog("%s no longer has %s: restart Screen Cast on the new link", link.ifname, link.ip);
                 break;
@@ -1121,14 +1177,16 @@ static int launch_failed(const char *fmt, ...) {
 
 int main(int argc, char **argv) {
     int only_net = argc == 2 && !strcmp(argv[1], "--network");
+    int only_local = argc == 2 && !strcmp(argv[1], "--local");
     int stop = argc == 2 && !strcmp(argv[1], "--stop");
-    if (argc > 2 || (argc == 2 && !only_net && !stop)) {
-        fprintf(stderr, "usage: %s [--network | --stop] (the PC chooses the source, size and rate in its HELO)\n", argv[0]);
+    if (argc > 2 || (argc == 2 && !only_net && !only_local && !stop)) {
+        fprintf(stderr, "usage: %s [--network | --local | --stop] (the PC chooses the source, size and rate in its HELO)\n", argv[0]);
         return 2;
     }
     /* A tap in the menu stops a running bridge, or starts one on the network link when the network mod has one to
      * give. A launch request (tg screencast, the panel, also those of older versions) starts one for USB, replacing
-     * a running one; with --network it serves the network link or fails (no USB), with --stop it only stops one. */
+     * a running one; with --network it serves the network link or fails (no USB), with --local the
+     * loopback address (as a tap does on goggles without the Network mod), with --stop it only stops one. */
     const char *by = getenv("TG_LAUNCHED_BY");
     int tap = by && !strcmp(by, "menu");
     struct sigaction sa;
@@ -1178,10 +1236,15 @@ int main(int argc, char **argv) {
     g_quota = quota == MAP_FAILED ? NULL : quota;
 
     net_link_t link;
-    if (tap || only_net) g_net = net_current(&g_exit, &link);
+    g_local = only_local || (tap && !only_net && !TG_SCREENCAST_NETWORK_MOD);
+    if (g_local) {
+        link = (net_link_t){ .ifname = TG_SCREENCAST_LOCAL_INTERFACE, .ip = TG_SCREENCAST_LOCAL_ADDRESS, .link = "adb", .mode = "forward" };
+        g_net = 1;
+    } else if (TG_SCREENCAST_NETWORK_MOD && (tap || only_net)) g_net = net_current(&g_exit, &link);
     if (g_exit) return 0;
     if (only_net && !g_net) {
-        vlog("not serving: the network mod has no link to give (switch Network on and wait for it to join)");
+        vlog(TG_SCREENCAST_NETWORK_MOD ? "not serving: the network mod has no link to give (switch Network on and wait for it to join)"
+             : "not serving: these goggles have no Network mod (--local serves over ADB)");
         if (g_log) fclose(g_log);
         return 1;
     }
@@ -1190,7 +1253,7 @@ int main(int argc, char **argv) {
         if (g_log) fclose(g_log);
         return 1;
     }
-    vlog("mode %s", g_net ? (tap ? "network" : "network (asked)") : !tap ? "usb (asked)" : "usb (the network mod has no link to give)");
+    vlog("mode %s", g_local ? (tap ? "adb" : "adb (asked)") : g_net ? (tap ? "network" : "network (asked)") : !tap ? "usb (asked)" : "usb (the network mod has no link to give)");
     status_put(TG_TONE_AMBER, "Starting…", g_net ? "Opening the network listener" : "Offering the link stream", "Starting", 0, "");
     int rc;
     if (g_net) {

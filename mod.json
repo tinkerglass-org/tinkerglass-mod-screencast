@@ -3,9 +3,9 @@
   "sdk": "^1.5.0",
   "id": "screencast",
   "name": "Screen Cast",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "summary": "Watch the drone's video on a PC over USB or the network.",
-  "description": "Sends the goggles' own H.264 liveview stream (drone video and OSD), or the drone's camera picture as raw NV12 frames without OSD, to a PC, to watch or record it: as a stream over the tinkerglass link (USB or ADB), or over the network while the Network mod's link is up (switch Network on first; Screen Cast does not start it). The network stream has no password or encryption: anyone on that network can watch it. It reads the streams from DJI's media data service as a receiver, and never writes to DJI's files. Start it with tg screencast (tg screencast --serve for the network) or from this panel; the menu entry starts it and, started again, stops it.",
+  "description": "Sends the goggles' own H.264 liveview stream (drone video and OSD), or the drone's camera picture as raw NV12 frames without OSD, to a PC, to watch or record it: as a stream over the tinkerglass link (USB or ADB), or over the network while the Network mod's link is up (switch Network on first; Screen Cast does not start it). The network stream has no password or encryption: anyone on that network can watch it. It reads the streams from DJI's media data service as a receiver, and never writes to DJI's files. On goggles without Wi-Fi it can serve the same stream over adb forward. Start it with tg screencast (tg screencast --serve for the network) or from this panel; the menu entry starts it and, started again, stops it.",
   "images": [
     "docs/screenshots/home1.png",
     "docs/screenshots/home2.png",
@@ -23,15 +23,19 @@
     "zv902": "1.0.1600"
   },
   "requires": {
-    "network": ">=0.3.0 <1.0.0"
+    "network": {
+      "zv902": ">=0.3.0 <1.0.0"
+    }
   },
   "default": false,
   "maturity": "beta",
   "capabilities": [
     "subscribes to DJI's liveview and wireless-decoder media data channels while a PC watches (H.264 and drone sources)",
     "a link stream to the PC (core.link)",
+    "presses the goggles' buttons (their input devices) for a PC on the link or adb forward that asks, only while the setting Allow input is on; never for one on the network",
     "reads the Network mod's link status and address",
-    "a TCP port on the Network link's address with no password, and a UDP discovery port that answers only on that link"
+    "a TCP port with no password on the Network link's address or, asked to serve over ADB, on the goggles' own loopback address",
+    "a UDP discovery port that answers only on the Network link"
   ],
   "build": {
     "bins": {
@@ -40,6 +44,7 @@
           "bridge/screencast_bridge.c",
           "bridge/liveview.c",
           "bridge/drone.c",
+          "bridge/keys.c",
           "bridge/mdc.c",
           "bridge/net.c",
           "bridge/net_ask.c"
@@ -75,7 +80,7 @@
       "label": "Stream port",
       "default": "47800",
       "live": true,
-      "help": "TCP port of the stream on the network link, 1 to 65535. An active bridge switches listeners without interrupting its viewer."
+      "help": "TCP port of the stream on the network link, 1 to 65535. An active bridge switches listeners without interrupting its viewer; one that serves for adb forward keeps its port until it is started again."
     },
     "discovery": {
       "type": "bool",
@@ -90,6 +95,13 @@
       "default": "47801",
       "live": true,
       "help": "UDP port, 1 to 65535. For a non-default port use tg screencast --discover --discovery-port=PORT."
+    },
+    "allow_input": {
+      "type": "bool",
+      "label": "Allow input (experimental)",
+      "default": false,
+      "live": true,
+      "help": "Let the PC that watches over USB or adb forward press the goggles' buttons, also in flight; never over the network. A viewer cannot change this setting. While it and Screen Cast are on, any program on that PC could press them."
     }
   },
   "home": {

@@ -4,10 +4,12 @@
  * it, or asked for the same stream in other words), a request the bridge cannot serve is refused,
  * a second request with other settings ends the session. The link stream is served from its
  * socket in the run dir, and not offered when the ready marker cannot be written; STAT's interval
- * ends when the source's counters were read. */
+ * ends when the source's counters were read. Button presses reach the input devices whole, or the
+ * PC is told why not. */
 #define _GNU_SOURCE
 #include <assert.h>
 #include <limits.h>
+#include <linux/input.h>
 #include <signal.h>
 #include <sys/un.h>
 /* TG_TEST_STUCK_KIDS: the bridge's TERM and KILL to another process do not arrive, as for a session process stuck in the kernel */
@@ -227,6 +229,163 @@ static void link_tests(void) {
     unsetenv("TG_RUN_DIR");
 }
 
+static void key(uint32_t k) { pc_send("KEY_", &k, 1); }
+
+/* the next KEYE's reason */
+static const char *key_error(void) {
+    static uint8_t body[512];
+    char tag[5];
+    do next_record(tag, body, sizeof body); while (strcmp(tag, "KEYE"));
+    return (const char *)body;
+}
+
+/* one press as the UI reads it: down, report, up, report. The PC reads its records meanwhile, as a
+ * viewer does: one that stops blocks the bridge. */
+static void expect_press(int fd, int code) {
+    struct input_event e[4];
+    size_t got = 0;
+    uint64_t deadline = now_us() + 5000000u;
+    while (got < sizeof e) {
+        struct pollfd pf[2] = { { fd, POLLIN, 0 }, { g_pc, POLLIN, 0 } };
+        assert(now_us() < deadline && poll(pf, 2, 3000) > 0);
+        if (pf[1].revents) {
+            char tag[5];
+            uint8_t body[64];
+            next_record(tag, body, sizeof body);
+            assert(strcmp(tag, "DONE"));
+        }
+        if (!pf[0].revents) continue;
+        ssize_t r = read(fd, (char *)e + got, sizeof e - got);
+        assert(r > 0);
+        got += (size_t)r;
+    }
+    assert(e[0].type == EV_KEY && e[0].code == code && e[0].value == 1 && e[1].type == EV_SYN);
+    assert(e[2].type == EV_KEY && e[2].code == code && e[2].value == 0 && e[3].type == EV_SYN);
+}
+
+static int no_more(int fd) {
+    struct pollfd pf = { fd, POLLIN, 0 };
+    return poll(&pf, 1, 0) == 0;
+}
+
+static void save_conf(const char *path, const char *text) {
+    int c = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    assert(c >= 0 && write(c, text, strlen(text)) == (ssize_t)strlen(text) && close(c) == 0);
+}
+
+/* KEY_: FIFOs stand in for the input devices */
+static void key_tests(void) {
+    char dir[] = "/tmp/screencast-keys-XXXXXX", buttons[64], stick[64];
+    int frames;
+    assert(mkdtemp(dir));
+    snprintf(buttons, sizeof buttons, "%s/%s", dir, TG_KEY_OK_DEV);
+    snprintf(stick, sizeof stick, "%s/%s", dir, TG_KEY_UP_DEV);
+    assert(mkfifo(buttons, 0600) == 0 && mkfifo(stick, 0600) == 0);
+    int b = open(buttons, O_RDWR | O_CLOEXEC), s = open(stick, O_RDWR | O_CLOEXEC);
+    assert(b >= 0 && s >= 0);
+    keys_dir = dir;
+    char conf[64];
+    snprintf(conf, sizeof conf, "%s/conf", dir);
+    setenv("TG_CONFIG_FILE", conf, 1);
+    save_conf(conf, "allow_input=1\n");
+
+    /* every button, by the contract's codes */
+    pthread_t t = start();
+    helo(1, SCREENCAST_PIXFMT_H264, 0, 0);
+    static const struct { uint32_t key; int joystick, code; } all[] = {
+        { 1, 1, TG_KEY_UP_CODE }, { 2, 1, TG_KEY_DOWN_CODE }, { 3, 1, TG_KEY_LEFT_CODE },
+        { 4, 1, TG_KEY_RIGHT_CODE }, { 5, 0, TG_KEY_OK_CODE }, { 6, 0, TG_KEY_BACK_CODE },
+    };
+    for (size_t i = 0; i < sizeof all / sizeof all[0]; i++) {
+        key(all[i].key);
+        expect_press(all[i].joystick ? s : b, all[i].code);
+    }
+    key(7);
+    assert(!strcmp(key_error(), "no button 7"));
+    /* a burst: what does not fit is refused, and the end of the session drops what waits but
+     * releases the button that is down */
+    g_batching = 1;
+    for (int i = 0; i < 8; i++) key(5);
+    pc_flush();
+    assert(strstr(key_error(), "too many"));
+    expect_press(b, TG_KEY_OK_CODE);
+    key(1);
+    pc_send("QUIT", NULL, 0);
+    until_done(1, &frames);
+    finish(t);
+    struct input_event e[2];
+    int is_down = 0;
+    while (!no_more(b)) {
+        assert(read(b, e, sizeof e) == (ssize_t)sizeof e);
+        is_down = e[0].value;
+    }
+    assert(!is_down && no_more(s));
+
+    /* a device that is not there: the PC hears why, and the cast goes on */
+    unlink(buttons);
+    t = start();
+    helo(2, SCREENCAST_PIXFMT_H264, 0, 0);
+    key(5);
+    assert(strstr(key_error(), "cannot press a button"));
+    key(1);
+    expect_press(s, TG_KEY_UP_CODE);
+    pc_send("QUIT", NULL, 0);
+    until_done(2, &frames);
+    finish(t);
+
+    /* refused with the drone source, and over the network */
+    t = start();
+    helo(3, SCREENCAST_PIXFMT_NV12, 0, 0);
+    key(1);
+    assert(strstr(key_error(), "only with the liveview"));
+    pc_send("QUIT", NULL, 0);
+    until_done(3, &frames);
+    finish(t);
+    atomic_int caster = 0;
+    g_caster = &caster;
+    g_net = 1;
+    t = start();
+    helo(4, SCREENCAST_PIXFMT_H264, 0, 0);
+    key(1);
+    assert(strstr(key_error(), "not over the network"));
+    pc_send("QUIT", NULL, 0);
+    until_done(4, &frames);
+    finish(t);
+
+    /* over the link and adb forward: only with the setting, off by default and read for each press */
+    for (g_local = 0; g_local < 2; g_local++) {
+        g_net = g_local;
+        atomic_store(&caster, 0);
+        unlink(conf);
+        t = start();
+        helo(5, SCREENCAST_PIXFMT_H264, 0, 0);
+        key(1);
+        assert(strstr(key_error(), "input is off"));
+        static const char *const values[] = { "allow_input=1\n", "allow_input=0\n", "allow_input=\n" };
+        for (int i = 0; i < 3; i++) {
+            save_conf(conf, values[i]);
+            key(1);
+            if (i == 0) expect_press(s, TG_KEY_UP_CODE);
+            else assert(strstr(key_error(), "input is off"));
+        }
+        pc_send("QUIT", NULL, 0);
+        until_done(5, &frames);
+        finish(t);
+    }
+    unlink(conf);
+    unsetenv("TG_CONFIG_FILE");
+    g_local = 0;
+    g_net = 0;
+    g_caster = NULL;
+    assert(no_more(s));
+
+    close(b);
+    close(s);
+    unlink(stick);
+    assert(rmdir(dir) == 0);
+    keys_dir = TG_PATH_INPUT_DIR;
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "--serve")) return bridge_main(argc - 1, argv + 1);
     if (argc > 1 && !strcmp(argv[1], "--hold-usb")) return hold_usb();
@@ -234,6 +393,7 @@ int main(int argc, char **argv) {
     int frames;
 
     link_tests();
+    key_tests();
 
     /* a stale HELO first: the current PC still gets its INFO, and the liveview restarts at a key frame */
     pthread_t t = start();

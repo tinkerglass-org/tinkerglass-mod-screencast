@@ -1,8 +1,9 @@
 // Screen Cast's wire format on the PC side (web/wire.ts): what an earlier session left in the
 // USB endpoints never reaches the new session, however the bytes are split.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { hello, PIXFMT, Reader, VERSION, type Incoming } from "../web/wire.ts";
+import { hello, KEYS, PIXFMT, press, Reader, VERSION, type Incoming, type Key } from "../web/wire.ts";
 
 function rec(tag: string, body: number[] | Uint8Array): Uint8Array {
   const b = Uint8Array.from(body);
@@ -104,4 +105,13 @@ test("a DONE with no reason is a record, at any split", () => {
     assert.deepEqual(got.map((m) => m.type), ["info", "done"], `split ${size}`);
     assert.equal((got[1] as { reason: string }).reason, "", `split ${size}`);
   }
+});
+
+test("KEY_ carries the button's number, the ones of bridge/keys.h; KEYE says why it was not pressed", () => {
+  const header = readFileSync(new URL("../bridge/keys.h", import.meta.url), "utf8");
+  const names = /enum \{ (KEYS_UP = 1[^}]*) \}/.exec(header)![1].split(",").map((n) => n.trim().replace(/^KEYS_| = 1$/g, ""));
+  assert.deepEqual(Object.entries(KEYS), names.map((n, i) => [n, i + 1]));
+  for (const k of names as Key[]) assert.deepEqual([...press(k)], [...rec("KEY_", u32(KEYS[k]))]);
+  const got = new Reader(1).push(cat(info(1), rec("KEYE", [..."no"].map((c) => c.charCodeAt(0)))));
+  assert.deepEqual(got[1], { type: "keyError", reason: "no" });
 });

@@ -13,6 +13,9 @@
  *           H264, the liveview stream, scale and fps must be 0; with pixfmt NV12, the drone's
  *           camera picture, scale and fps thin it)
  *     PING  u64 pc_us
+ *     KEY_  u32 key: press and release a button of the goggles (keys.h; 1 up, 2 down, 3 left,
+ *           4 right, 5 OK, 6 back). Only with the setting allow_input, over the link or
+ *           adb forward (never the network) and with pixfmt H264; else it is refused
  *     QUIT
  *   goggles -> PC
  *     INFO  u32 version, u32 nonce, u32 w, u32 h, u32 fps, u32 pixfmt
@@ -30,7 +33,10 @@
  *           (frame bytes sent), u32 min_frame, u32 max_frame, u32 keys (IDR frames sent),
  *           u32 lag_us (mean time from a frame's pts to the end of its socket write, to the USB
  *           pump or the TCP client; not delivery), u32 write_max_us (longest such write); once a second
+ *     KEYE  why a KEY_ was not pressed (text); the session goes on
  *     DONE  reason (text)
+ *
+ * Both sides ignore a tag they do not know.
  *
  * A connection starts empty, but a PC may send more than one HELO. The bridge skips everything
  * before a HELO record; the PC skips everything before the INFO that carries its HELO's nonce. Both records have a fixed size, so their first 8 bytes are a
