@@ -1,7 +1,7 @@
 import { panelLimits, type PanelClient } from "#tg/panel";
 import { accessUnit, type AccessUnit } from "./h264.ts";
 import type { Health } from "./health.ts";
-import { hello, newNonce, PIXFMT, ping, quit, Reader, type Info, type Want } from "./wire.ts";
+import { hello, newNonce, PIXFMT, ping, press, quit, Reader, type Info, type Key, type Want } from "./wire.ts";
 
 export interface CastOptions {
   client: Pick<PanelClient, "stream" | "launch">;
@@ -9,6 +9,8 @@ export interface CastOptions {
   health: Health;
   onFrame: (data: Uint8Array, info: Info, ptsUs: number, au: AccessUnit | null) => void;
   onLog?: (line: string) => void;
+  /** why the goggles did not press a button; the cast goes on */
+  onKeyError?: (why: string) => void;
   /** gives up the start: no stream is opened after it */
   signal?: AbortSignal;
 }
@@ -19,6 +21,8 @@ export interface Cast {
   ended: Promise<string>;
   /** the session ended on a transport or parsing error or a bridge gone silent, not because either side ended it */
   failed: () => boolean;
+  /** presses and releases a button of the goggles */
+  press: (key: Key) => void;
   stop: (why?: string) => Promise<void>;
 }
 
@@ -142,6 +146,7 @@ export async function startCast(o: CastOptions): Promise<Cast> {
           }
           else if (m.type === "stat") h.stat(m.stat);
           else if (m.type === "pong") h.clock.sample(m.pcUs, m.deviceUs, performance.now() * 1000);
+          else if (m.type === "keyError") o.onKeyError?.(m.reason);
           else if (m.type === "done") { await stop(`the goggles ended the cast: ${m.reason}`); return; }
         }
       }
@@ -165,5 +170,6 @@ export async function startCast(o: CastOptions): Promise<Cast> {
   // INFO then DONE is a refusal for any format: a frame, or the end, decides
   await until(gotFrame.promise, deadline(FIRST_FRAME_MS, `no frame within ${FIRST_FRAME_MS / 1000} s`));
   if (reader.skipped) o.onLog?.(`skipped ${reader.skipped} bytes of an earlier session`);
-  return { info: first, failed: () => failed, ended: ended.promise, stop };
+  return { info: first, failed: () => failed, ended: ended.promise, stop,
+    press: (key) => { if (running) void send(press(key)); } };
 }

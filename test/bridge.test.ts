@@ -8,7 +8,7 @@ import { connect, createServer, type AddressInfo } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as pause } from "node:timers/promises";
-import { hello, Reader } from "../web/wire.ts";
+import { hello, press, Reader } from "../web/wire.ts";
 import { device } from "../../../host/core/src/contract.ts";
 import { linuxC } from "../../../host/testing.ts";
 import { tmpDir } from "../../../host/leftovers.ts";
@@ -23,7 +23,7 @@ const DRONE = join(TMP, "drone");
 before(() => {
   const cc = ["-O1", "-Wall", "-Wextra", "-Werror", "-std=gnu11", "-pthread", "-I", resolve(HERE, "../bridge"),
     "-I", join(ROOT, "device/sdk")];
-  execFileSync("cc", [...cc, "-o", BIN, resolve(HERE, "bridge_test.c"), resolve(HERE, "../bridge/net.c"), resolve(HERE, "../bridge/net_ask.c")]);
+  execFileSync("cc", [...cc, "-o", BIN, resolve(HERE, "bridge_test.c"), resolve(HERE, "../bridge/net.c"), resolve(HERE, "../bridge/net_ask.c"), resolve(HERE, "../bridge/keys.c")]);
   execFileSync("cc", [...cc, "-o", DRONE, resolve(HERE, "drone_test.c")]);
 });
 after(() => rmSync(TMP, { recursive: true, force: true }));
