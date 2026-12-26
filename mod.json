@@ -32,6 +32,7 @@
   "capabilities": [
     "subscribes to DJI's liveview and wireless-decoder media data channels while a PC watches (H.264 and drone sources)",
     "a link stream to the PC (core.link)",
+    "presses the goggles' buttons (their input devices) for a PC on the link or adb forward that asks, only while the setting Allow input is on; never for one on the network",
     "reads the Network mod's link status and address",
     "a TCP port with no password on the Network link's address or, asked to serve over ADB, on the goggles' own loopback address",
     "a UDP discovery port that answers only on the Network link"
@@ -43,6 +44,7 @@
           "bridge/screencast_bridge.c",
           "bridge/liveview.c",
           "bridge/drone.c",
+          "bridge/keys.c",
           "bridge/mdc.c",
           "bridge/net.c",
           "bridge/net_ask.c"
@@ -93,6 +95,13 @@
       "default": "47801",
       "live": true,
       "help": "UDP port, 1 to 65535. For a non-default port use tg screencast --discover --discovery-port=PORT."
+    },
+    "allow_input": {
+      "type": "bool",
+      "label": "Allow input (experimental)",
+      "default": false,
+      "live": true,
+      "help": "Let the PC that watches over USB or adb forward press the goggles' buttons, also in flight; never over the network. A viewer cannot change this setting. While it and Screen Cast are on, any program on that PC could press them."
     }
   },
   "home": {

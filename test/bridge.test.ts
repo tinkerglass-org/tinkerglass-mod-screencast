@@ -8,7 +8,7 @@ import { connect, createServer, type AddressInfo } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as pause } from "node:timers/promises";
-import { hello, Reader } from "../web/wire.ts";
+import { hello, press, Reader } from "../web/wire.ts";
 import { genModHeader } from "../../../host/cli/src/gen.ts";
 import { device } from "../../../host/core/src/contract.ts";
 import { linuxC } from "../../../host/testing.ts";
@@ -26,12 +26,12 @@ before(() => {
   const cc = ["-O1", "-Wall", "-Wextra", "-Werror", "-std=gnu11", "-pthread", "-I", resolve(HERE, "../bridge"),
     "-I", join(ROOT, "device/sdk")];
   const own = ["-I", resolve(HERE, "../gen")];
-  execFileSync("cc", [...cc, ...own, "-o", BIN, resolve(HERE, "bridge_test.c"), resolve(HERE, "../bridge/net.c"), resolve(HERE, "../bridge/net_ask.c")]);
+  execFileSync("cc", [...cc, ...own, "-o", BIN, resolve(HERE, "bridge_test.c"), resolve(HERE, "../bridge/net.c"), resolve(HERE, "../bridge/net_ask.c"), resolve(HERE, "../bridge/keys.c")]);
   // the build for goggles without the Network mod (the Goggles N3)
   mkdirSync(join(TMP, "gen"));
   const contract = JSON.parse(readFileSync(resolve(HERE, "../contract.json"), "utf8"));
   writeFileSync(join(TMP, "gen/tg_screencast_contract.h"), genModHeader("screencast", contract, "zv300"));
-  execFileSync("cc", [...cc, "-I", join(TMP, "gen"), "-o", BIN_N3, resolve(HERE, "bridge_test.c"), resolve(HERE, "../bridge/net.c"), resolve(HERE, "../bridge/net_ask.c")]);
+  execFileSync("cc", [...cc, "-I", join(TMP, "gen"), "-o", BIN_N3, resolve(HERE, "bridge_test.c"), resolve(HERE, "../bridge/net.c"), resolve(HERE, "../bridge/net_ask.c"), resolve(HERE, "../bridge/keys.c")]);
   execFileSync("cc", [...cc, "-o", DRONE, resolve(HERE, "drone_test.c")]);
 });
 after(() => rmSync(TMP, { recursive: true, force: true }));
@@ -513,6 +513,17 @@ test("goggles without the network mod: a tap serves for adb forward, a second on
     await g.until("startup", () => existsSync(g.ready));
     assert.match(g.logText(), /mode adb$/m);
     assert.equal(await firstFrame(port, 7), "frame", g.logText());
+    // what a web page can make a browser send: an HTTP request or a TURN one, a viewer's records inside
+    for (const start of [Buffer.from("POST / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"), Buffer.from([0, 3, 0, 60, 0x21, 0x12, 0xa4, 0x42])]) {
+      const page = connect(port, loop);
+      let got = 0;
+      page.on("data", (b: Buffer) => { got += b.length; }).on("error", () => {});   // closed unread: a reset
+      const closed = once(page, "close", { signal: AbortSignal.timeout(3000) });
+      page.write(Buffer.concat([start, hello(8, { format: "h264" }), press("UP")]));
+      await closed;
+      assert.equal(got, 0, "no answer at all");
+    }
+    assert.equal(g.logText().split("not a Screen Cast viewer").length, 3, g.logText());
     assert.equal((await once(run("menu"), "exit", { signal: AbortSignal.timeout(10000) }))[0], 0);
     assert.equal((await exited)[0], 0);
   } finally {

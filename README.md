@@ -72,6 +72,38 @@ The logic is [web/health.ts](web/health.ts), tested in `test/health.test.ts`; `t
 runs a whole session against a recorded stream (`web/replay.ts`), which is also what the web
 app's `?demo=cast` plays (docs/dev.md).
 
+## Control from the panel (experimental)
+
+With the H.264 liveview running, the panel has a switch under the picture,
+**Control the goggles**. It is off at the start of every cast, so a stray click presses nothing. While it is on, the picture takes:
+
+| On the picture | Button |
+|---|---|
+| swipe up, down, left, right | the joystick pushed that way, once |
+| click | OK |
+| right-click (or a long touch) | Back |
+
+A short or diagonal drag does nothing. These are presses of the goggles' own buttons, so they do what the
+buttons do at that moment, also in flight. Where on the picture you click makes no difference.
+
+The panel sends a `KEY_` record on its stream and the bridge writes the press into the input device of
+that button ([bridge/keys.c](bridge/keys.c)). It refuses with a `KEYE` record, whose reason the panel
+shows, over the network, where the stream has no password, and with the drone source, whose picture shows
+no menus. At most 4 presses wait; more are left out.
+
+**Allow input** in Screen Cast's settings must be on: in its panel in the tinkerglass app, or in the tinkerglass console on
+the goggles. It is off by default, a viewer cannot change it, and the bridge reads it for every press. It covers USB and
+`adb forward` (the Goggles N3); the network is refused either way. The port behind `adb forward` has no password, so while
+the setting and Screen Cast are on, every program on the PC could press the buttons. A connection that does not start as a
+viewer's does is closed, so a web page open on the PC cannot. On the N3 leave **Camera View Recording** on in DJI's
+settings: without it the picture shows no menus. The panel's own stream is not expected to work on the N3 (below).
+
+**Status**: the presses are tested on one Goggles N3 (01.00.0900, SELinux enforcing, 2026-12-26) over `adb forward`, from a
+script that sends the same records: all six buttons work in DJI's menus and the tinkerglass console, and two quick presses
+moved exactly two items. **Allow input** is off after an install and refuses a press then; switched on and off in the console,
+and on in the panel, it took effect without a restart. A press while the goggles show their screensaver only wakes them.
+**Not tested**: the panel's gestures on goggles, and any of this on the Goggles 3.
+
 ## Encoder settings
 
 None. The liveview's bitrate (20 Mbit/s cap), key-frame interval (30), frame rate and size are
@@ -213,9 +245,9 @@ does not list the N3 yet: that needs a tinkerglass with these values.
 ## Wire format
 
 In [bridge/bridge.h](bridge/bridge.h): length-prefixed records with a 4-byte tag. The PC sends
-`HELO` (version, a random nonce, its choices), `PING` and `QUIT`; the bridge answers `INFO`
+`HELO` (version, a random nonce, its choices), `PING`, `KEY_` (press a button) and `QUIT`; the bridge answers `INFO`
 (echoing the nonce, the actual size and rate), then `FRAM` records (with the NV12 format, one frame: Y plane, then interleaved UV, `w*h*3/2` bytes; with the H264 format, `FRAM` is one Annex-B access unit of the liveview stream),
-`PONG`, `STAT` (once a second), and `DONE` with the
+`PONG`, `STAT` (once a second), `KEYE` (why a button was not pressed), and `DONE` with the
 reason the session ended. Bytes an earlier session left in the endpoints are skipped on both
 sides: the bridge waits for a `HELO`, the PC for the `INFO` with its nonce
 ([web/wire.ts](web/wire.ts), tested in [test/wire.test.ts](test/wire.test.ts)). A later `HELO`

@@ -1,5 +1,5 @@
 <script lang="ts">
-  // The network listener settings, each saved once it passes portError: the bridge uses the default for anything else.
+  // The mod's settings. A port is saved once it passes portError: the bridge uses the default for anything else.
   import { onMount } from "svelte";
   import type { PanelClient } from "#tg/panel";
   import manifest from "../mod.json" with { type: "json" };
@@ -36,7 +36,8 @@
   });
 
   const value = (k: Port) => typed[k] ?? stored[k] ?? c[k].default;
-  const discovery = $derived((stored.discovery ?? (c.discovery.default ? "1" : "0")) !== "0");
+  // as the bridge reads them: discovery is on unless it is 0, input only when it is 1
+  const on = (k: "discovery" | "allow_input") => k === "discovery" ? stored[k] !== "0" : stored[k] === "1";
 
   async function save(k: string, v: string) {
     busy = true;
@@ -68,13 +69,16 @@
       {#if error}<span class="err">Not saved: {error}.</span>{:else}<span class="muted">{f.help}</span>{/if}
     </label>
   {/each}
-  <label class="small check"><input type="checkbox" checked={discovery} disabled={locked}
-    onchange={(e) => {
-      const box = e.currentTarget;
-      // a refused write leaves `stored` as it was, and Svelte does not reassign an unchanged `checked`
-      void save("discovery", box.checked ? "1" : "0").then(() => { box.checked = discovery; }, () => { box.checked = discovery; });
-    }} /> {c.discovery.label}</label>
-  <span class="small muted">{c.discovery.help}</span>
+  {#each ["discovery", "allow_input"] as const as k (k)}
+    <label class="small check"><input id="screencast-{k}" type="checkbox" checked={on(k)} disabled={locked}
+      onchange={(e) => {
+        const box = e.currentTarget;
+        // a refused write leaves `stored` as it was, and Svelte does not reassign an unchanged `checked`
+        const shown = () => { box.checked = on(k); };
+        void save(k, box.checked ? "1" : "0").then(shown, shown);
+      }} /> {c[k].label}</label>
+    <span class="small muted">{c[k].help}</span>
+  {/each}
   {#if readMessage}<p role="alert">{readMessage}</p>{/if}
   {#if message}<p role="alert">{message}</p>{/if}
 </div>

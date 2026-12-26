@@ -20,7 +20,8 @@
  * interface (net.c), writes ready, and serves each connection in a process of its own, one casting
  * PC at a time, until stopped or NET_IDLE_S without a casting PC or a discovery request. The source
  * runs only while a PC is there. The bridge leaves the display
- * alone; it writes only its run dir. Wire format: bridge.h.
+ * alone; it writes only its run dir and, for a PC that asks and may (key_record), button presses into the
+ * goggles' input devices (keys.c). Wire format: bridge.h.
  * ADB: with --local, or by a press on goggles without the Network mod, it
  * serves the same way on the goggles' own loopback address, which `adb forward tcp:` reaches: no link to
  * check, no discovery.
@@ -50,6 +51,7 @@
 #include <unistd.h>
 
 #include "bridge.h"
+#include "keys.h"
 #include "net.h"
 #include "net_ask.h"
 #include "tg_contract.h"
@@ -269,11 +271,18 @@ static void rx_drop(size_t n) {
     g_rx_n -= n;
 }
 
-/* Skip the bytes before a HELO (an earlier session's leftovers); its body, or -1. */
+/* Skip the bytes before a HELO (an earlier session's leftovers); its body, -1, or -2 when it is no viewer (logged). */
 static int await_hello(uint8_t body[SCREENCAST_HELO_BODY], uint64_t deadline) {
     static const uint8_t magic[8] = { 0, 0, 0, 4 + SCREENCAST_HELO_BODY, 'H', 'E', 'L', 'O' };
     size_t skipped = 0;
     while (!g_exit) {
+        /* A web page can make the browser connect to the PC's end of adb forward and put a HELO and
+         * button presses in what it sends, but not choose the first bytes. Ours are a record's length. */
+        for (size_t i = 0; g_net && !skipped && i < 3 && i < g_rx_n; i++) {
+            if (!g_rx[i]) continue;
+            vlog("not a Screen Cast viewer (a web browser?): connection refused");
+            return -2;
+        }
         size_t at = 0;
         while (at + sizeof magic <= g_rx_n && memcmp(g_rx + at, magic, sizeof magic)) at++;
         if (at + sizeof magic <= g_rx_n) {               /* a whole magic: the bytes before it are stale */
@@ -402,7 +411,21 @@ static void second_hello(const uint8_t *body) {
     if (send_info(get32(body + 4), g_w, g_h) < 0) end_session("the PC stopped reading");
 }
 
-/* PING, QUIT and a later HELO, without waiting. A QUIT followed by a HELO in what has arrived is
+static int allow_input(void);
+
+/* Whoever is on the network may watch but not press: that stream has no password. Elsewhere it is the
+ * wearer's setting, which no record of a viewer can change: every program on the PC can open the port
+ * behind adb forward. The drone's picture shows no menus, so nobody would see what a press does. */
+static void key_record(uint32_t key) {
+    char why[160];
+    if (g_net && !g_local) snprintf(why, sizeof why, "the goggles take button presses over USB only, not over the network");
+    else if (!allow_input()) snprintf(why, sizeof why, "input is off: switch on Allow input in Screen Cast's settings");
+    else if (g_pixfmt != SCREENCAST_PIXFMT_H264) snprintf(why, sizeof why, "the goggles take button presses only with the liveview");
+    else if (keys_press(key, why, sizeof why) == 0) return;
+    send_record("KEYE", (const uint8_t *)why, strlen(why), NULL, 0);
+}
+
+/* PING, KEY_, QUIT and a later HELO, without waiting. A QUIT followed by a HELO in what has arrived is
  * an earlier session's (its HELO was answered first): the later PC's cast goes on. */
 static void handle_pc(void) {
     char tag[4];
@@ -416,12 +439,19 @@ static void handle_pc(void) {
             memcpy(pong, body, 8);
             put64(pong + 8, now_us());
             if (send_record("PONG", pong, sizeof pong, NULL, 0) < 0) end_session("the PC stopped reading");
+        } else if (!memcmp(tag, "KEY_", 4) && len == 4) {
+            key_record(get32(body));
         } else if (!memcmp(tag, "QUIT", 4)) {
             quit = 1;
         } else if (!memcmp(tag, "HELO", 4) && len == SCREENCAST_HELO_BODY) {
             quit = 0;
             second_hello(body);
         }
+    }
+    char why[160];
+    if (keys_failed(why, sizeof why)) {
+        vlog("%s", why);
+        send_record("KEYE", (const uint8_t *)why, strlen(why), NULL, 0);
     }
     if (quit) end_session("the PC quit");
     if (r < 0) end_session("malformed record from the PC");
@@ -539,8 +569,9 @@ static void cast_release(int slot) {
 
 static void session(void) {
     uint8_t h[SCREENCAST_HELO_BODY];
-    if (await_hello(h, now_us() + g_helo_s * 1000000ull) < 0) {
-        vlog(g_exit ? "stopped" : "no PC within %d s", g_helo_s);
+    int hello = await_hello(h, now_us() + g_helo_s * 1000000ull);
+    if (hello < 0) {
+        if (hello == -1) vlog(g_exit ? "stopped" : "no PC within %d s", g_helo_s);
         return;
     }
     uint32_t version = get32(h), nonce = get32(h + 4), pixfmt = get32(h + 8), scale = get32(h + 12), fps = get32(h + 16);
@@ -599,6 +630,7 @@ static void session(void) {
     else vlog("casting the drone's picture, NV12 %dx%d at up to %d fps", g_w, g_h, g_fps);
     if (live) { stream_h264(); liveview_close(); }
     else { stream_nv12(); drone_close(); }
+    keys_stop();
     free(g_first.data);
     g_first.data = NULL;
     vlog("session ended: %s", g_end);
@@ -923,18 +955,31 @@ static int port_or(const char *key, const char *s, int def, char *bad, size_t n)
     return def;
 }
 
-/* $TG_CONFIG_FILE; a missing or malformed value keeps the default (a malformed one is logged once) */
-static void cast_config(cast_cfg_t *c) {
-    static char reported[100];
-    *c = (cast_cfg_t){ TG_CAST_NET_PORT, 1, TG_CAST_NET_DISCOVERY_PORT };
-    char path[300], text[CONFIG_MAX], v[32], bad[100] = "";
+/* $TG_CONFIG_FILE's text; 0 when there is none */
+static int conf_text(char *text, size_t cap) {
+    char path[300];
     const char *env = getenv("TG_CONFIG_FILE");
     snprintf(path, sizeof path, "%s", env && *env ? env : TG_PATH_CONFIG "/screencast.conf");
     int fd = open(path, O_RDONLY | O_CLOEXEC);
-    ssize_t n = fd < 0 ? -1 : read(fd, text, sizeof text - 1);
+    ssize_t n = fd < 0 ? -1 : read(fd, text, cap - 1);
     if (fd >= 0) close(fd);
-    if (n > 0) {
-        text[n] = 0;
+    if (n <= 0) return 0;
+    text[n] = 0;
+    return 1;
+}
+
+/* read for each press, so switching it off also stops a viewer that is connected */
+static int allow_input(void) {
+    char text[CONFIG_MAX], v[32];
+    return conf_text(text, sizeof text) && conf_value(text, "allow_input", v, sizeof v) && !strcmp(v, "1");
+}
+
+/* a missing or malformed value keeps the default (a malformed one is logged once) */
+static void cast_config(cast_cfg_t *c) {
+    static char reported[100];
+    *c = (cast_cfg_t){ TG_CAST_NET_PORT, 1, TG_CAST_NET_DISCOVERY_PORT };
+    char text[CONFIG_MAX], v[32], bad[100] = "";
+    if (conf_text(text, sizeof text)) {
         if (conf_value(text, "port", v, sizeof v)) c->port = port_or("port", v, c->port, bad, sizeof bad);
         if (conf_value(text, "discovery", v, sizeof v)) c->discovery = strcmp(v, "0") != 0;
         if (conf_value(text, "discovery_port", v, sizeof v))
