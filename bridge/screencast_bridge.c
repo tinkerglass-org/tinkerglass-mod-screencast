@@ -984,12 +984,6 @@ static void listeners_apply(listeners_t *l, const char *ip, const cast_cfg_t *cf
     }
 }
 
-/* the settings; the loopback address answers no discovery */
-static void serve_config(cast_cfg_t *c) {
-    cast_config(c);
-    if (g_local) c->discovery = 0;
-}
-
 /* the link check's answer, if there is one: 1 the bridge stops (the link is not the one it got) */
 static int probe_answer(net_link_t *link, listeners_t *l, cast_cfg_t *cfg) {
     int held = g_probe.pid ? net_probe_step(&g_probe, link) : -1;
@@ -1007,7 +1001,8 @@ static int probe_answer(net_link_t *link, listeners_t *l, cast_cfg_t *cfg) {
 static int serve_net(net_link_t link) {
     cast_cfg_t cfg;
     vlog("%s %s, interface %s, address %s", link.link, link.mode, link.ifname, link.ip);
-    serve_config(&cfg);
+    cast_config(&cfg);
+    if (g_local) cfg.discovery = 0;
     /* the loopback address needs no index: only discovery and the link check use it */
     unsigned ifindex = g_local ? 1 : if_nametoindex(link.ifname);
     struct in_addr ip;
@@ -1048,12 +1043,9 @@ static int serve_net(net_link_t link) {
          * unverified grant counts as ended: the stream has no password. The check is a child in the poll set below,
          * so nothing waits for it: accepting and discovery go on. */
         if (probe_answer(&link, &l, &cfg)) break;
-        if (g_local && now >= check) {
-            /* no link to lose: only the settings are read again, as after a link check */
-            serve_config(&cfg);
-            listeners_apply(&l, link.ip, &cfg);
-            check = now + TG_NETWORK_HOLD_POLL_MS * 1000ull;
-        } else if (now >= check && !g_probe.pid) {
+        /* the loopback address has no link to lose, and keeps the port it started with: the PC's adb forward
+         * would stay on the old one */
+        if (!g_local && now >= check && !g_probe.pid) {
             if (!net_link_matches(l.tcp, link.ifname, ifindex, ip)) {
                 vlog("%s no longer has %s: restart Screen Cast on the new link", link.ifname, link.ip);
                 break;
@@ -1199,7 +1191,7 @@ int main(int argc, char **argv) {
     g_quota = quota == MAP_FAILED ? NULL : quota;
 
     net_link_t link;
-    g_local = only_local || (tap && !TG_SCREENCAST_NETWORK_MOD);
+    g_local = only_local || (tap && !only_net && !TG_SCREENCAST_NETWORK_MOD);
     if (g_local) {
         link = (net_link_t){ .ifname = TG_SCREENCAST_LOCAL_INTERFACE, .ip = TG_SCREENCAST_LOCAL_ADDRESS, .link = "adb", .mode = "forward" };
         g_net = 1;

@@ -472,7 +472,7 @@ async function firstFrame(port: number, nonce: number): Promise<string> {
   } finally { c.destroy(); }
 }
 
-test("--local serves the loopback address without the network mod: viewers reconnect, the port moves, no discovery", { timeout: 30000 }, async () => {
+test("--local serves the loopback address without the network mod: viewers reconnect, the port stays, no discovery", { timeout: 30000 }, async () => {
   const [port, next, discovery] = await freePorts(3);
   const g = goggles();
   const asked = join(g.dir, "asked");
@@ -491,7 +491,9 @@ test("--local serves the loopback address without the network mod: viewers recon
       assert.equal(got, "frame", g.logText());
     }
     g.save(next, discovery);
-    await g.until("the new port", () => g.logText().includes(`listening on ${loop} TCP ${next}`));
+    await pause(2 * device.network.hold_poll_ms + 1000);   // where the network listener would have moved
+    assert.doesNotMatch(g.logText(), new RegExp(`TCP ${next}`));
+    assert.equal(await firstFrame(port, 300), "frame", "the forward still reaches it");
     assert.doesNotMatch(g.logText(), /discovery on UDP/);
     assert.ok(!existsSync(asked), "the network program is never run");
   } finally {
@@ -517,6 +519,7 @@ test("goggles without the network mod: a tap serves for adb forward, a second on
     if (bridge.exitCode === null && bridge.signalCode === null) bridge.kill();
     await exited;
   }
-  assert.equal((await once(run("request", "--network"), "exit", { signal: AbortSignal.timeout(5000) }))[0], 1);
+  for (const by of ["request", "menu"])
+    assert.equal((await once(run(by, "--network"), "exit", { signal: AbortSignal.timeout(5000) }))[0], 1, by);
   assert.match(g.logText(), /not serving: these goggles have no Network mod/);
 });

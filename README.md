@@ -188,8 +188,10 @@ adb forward --remove tcp:47800                      # when you are done
 ```
 
 On any goggles a launch request with `--local` does the same as that switch. It serves like the network
-listener: viewers may come and go, one casts at a time, and it leaves after 30 minutes without a viewer. `port`
-changes live too, but a forward stays on the old port: make a new one after a change. There is no discovery.
+listener: viewers may come and go, one casts at a time, and it leaves after 30 minutes without a viewer. It keeps
+the `port` it started with, as the forward would stay on the old one: after a change, switch Screen Cast off and on
+and make a new forward. There is no discovery. On the N3 this is the only way so far: `tg screencast --serve` asks
+for the network link, which they do not have, and nothing on the PC makes the forward for you.
 The bridge allows every NV12 size here, as over USB; `tg screencast --host` still asks for `--scale=4`.
 Every program on the PC, and on the goggles, can open the port while it serves.
 
