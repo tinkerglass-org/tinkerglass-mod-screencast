@@ -238,7 +238,7 @@ int drone_open(int scale, int fps, char *why, size_t n) {
         if (wait_first(TG_LIVEVIEW_CLEAN_FIRST_FRAME_MS)) { vlog("drone: frames from %s", chans[i].name); return 0; }
         detach();
         if (stopping()) { snprintf(last, sizeof last, "drone: stopped"); break; }
-        snprintf(last, sizeof last, "drone: no video within %d s (is the air unit linked and sending?)",
+        snprintf(last, sizeof last, "drone: no video within %d s (is the air unit linked, and on the N3 DJI's Camera View Recording off?)",
                  TG_LIVEVIEW_CLEAN_FIRST_FRAME_MS / 1000);
         vlog("drone: %s gave no frame", chans[i].name);
     }

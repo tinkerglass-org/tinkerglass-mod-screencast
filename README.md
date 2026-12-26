@@ -44,7 +44,8 @@ that connects to the port gets the video; on a shared computer use ffplay, `--ou
 any N/fps seconds carry at most N+1 frames, and from the source's 20 ms grid the gaps between
 frames vary (at 30 fps about 20 or 40 ms). The bridge answers
 INFO only after the first frame is in, so it carries the real size, and ends the session with
-"no video within 3 s" when neither channel delivers (drone off, no link).
+"no video within 3 s" when neither channel delivers (drone off, no link, or on the N3
+**Camera View Recording** on in DJI's settings).
 
 `--source=liveview` takes neither: the stream has the size and rate the goggles encode it at,
 and `tg screencast` refuses `--scale` and `--fps` with it. It is a
@@ -173,6 +174,41 @@ active and the bridge logs the reason; choose a free port instead.
   address; `discovery=0` closes it.
 - Host tests: `test/net.test.ts` (discovery and the listener), `test/net_client.test.ts` (the PC
   side), `test/net_ask.test.ts` (reading the Network mod's link with `network status`, against its program); `test/bridge.test.ts` covers `--network` and `--stop`, `host/cli/test/serve.test.ts` the CLI side.
+
+## Over ADB, without a network
+
+Goggles without Wi-Fi (the Goggles N3) serve the network stream on their own loopback address, and `adb
+forward` brings it to the PC. In a build for goggles without the Network mod (`network_mod` in
+[contract.json](contract.json)) the switch on Screen Cast's page starts it:
+
+```sh
+# on the goggles: Screen Cast on; on the PC:
+adb forward tcp:47800 tcp:47800
+tg screencast --host=127.0.0.1                      # or any viewer of the wire format below
+adb forward --remove tcp:47800                      # when you are done
+```
+
+On any goggles a launch request with `--local` does the same as that switch. It serves like the network
+listener: viewers may come and go, one casts at a time, and it leaves after 30 minutes without a viewer. It keeps
+the `port` it started with, as the forward would stay on the old one: after a change, switch Screen Cast off and on
+and make a new forward. There is no discovery. On the N3 this is the only way so far: `tg screencast --serve` asks
+for the network link, which they do not have, and nothing on the PC makes the forward for you.
+The bridge allows every NV12 size here, as over USB; `tg screencast --host` still asks for `--scale=4`.
+Every program on the PC, and on the goggles, can open the port while it serves.
+
+The link stream, which the panel and `tg screencast` over USB use, is not expected to work on the N3: read from its
+policy, the ADB shell's domain may not connect to a socket of `dji_services`.
+
+**Status**: tested on one Goggles N3 (01.00.0900, SELinux enforcing, 2026-12-26) with `tg` on Linux:
+the switch on and off, 1920x1080 H.264 at 58 to 60 fps for 30 s, a linked O4 air unit's video at 30 fps, reconnecting, a stop during a cast, `port` changed
+while serving, and the forward removed and made again. The media server there registers the `liveview` channel with
+a `buffer_size` of 456 (`liveview` of `zv300` in tinkerglass' `contract/firmware.json`). The drone's own
+picture (`--source=drone`) needs **Camera View Recording** switched off in DJI's settings: the N3 feeds that channel only
+then. Off, it gave 360x270 at about 30 fps, 0.7 s after connecting; on, no frame, and the cast ends and says so.
+The setting changes the default liveview there too: on, the 1920x1080 screen with the OSD; off, the drone's picture alone,
+H.264 1440x1080 at 30 fps. For clean video on the N3 that is the better way: full size, where the drone source gets 360x270.
+**Not tested**: other N3 firmware, and `--local` on the Goggles 3. `platforms`
+does not list the N3 yet: that needs a tinkerglass with these values.
 
 ## Wire format
 
