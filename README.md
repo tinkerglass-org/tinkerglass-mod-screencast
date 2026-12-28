@@ -89,8 +89,10 @@ With the H.264 liveview running, the panel has a switch under the picture,
 |---|---|
 | swipe up, down, left, right | the joystick pushed that way, once |
 | click | OK |
-| right-click (or a long touch) | Back |
+| right-click, the mouse's own Back button, or a long touch | Back |
+| arrow keys, Enter, Backspace | the joystick, OK, Back |
 
+The keys work while the picture has the focus, which switching the control on gives it; a held key presses once.
 A short or diagonal drag does nothing. These are presses of the goggles' own buttons, so they do what the
 buttons do at that moment, also in flight. Where on the picture you click makes no difference.
 

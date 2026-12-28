@@ -1,7 +1,7 @@
 <script lang="ts">
   // Screen Cast panel: the goggles' liveview or the drone's camera on this page, over a link
   // stream. The bridge is started through the control link, then the panel opens its stream.
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, onMount, tick as rendered } from "svelte";
   import type { PanelClient } from "#tg/panel";
   import Listeners from "./Listeners.svelte";
   import { startCast, type Cast } from "./panel-cast.ts";
@@ -10,7 +10,7 @@
   import { Health, type Snapshot } from "./health.ts";
   import { canDecodeH264, H264_UNSUPPORTED, H264Player } from "./player.ts";
   import { nv12Size, nv12ToRgba } from "./nv12.ts";
-  import { gestureKey } from "./gesture.ts";
+  import { gestureKey, keyboardKey } from "./gesture.ts";
   import { portError } from "./settings.ts";
   import { PIXFMT, type Format, type Info, type Key } from "./wire.ts";
 
@@ -105,6 +105,23 @@
     e.preventDefault();
     down = null;                                 // a long touch: its end is no click
     press("BACK");
+  }
+  /** the mouse's own Back button: the browser goes back a page when it comes up, unless that is prevented */
+  function mouseUp(e: MouseEvent) {
+    if (!controlling || e.button !== 3) return;
+    e.preventDefault();
+    press("BACK");
+  }
+  function keyDown(e: KeyboardEvent) {
+    const key = controlling ? keyboardKey(e) : null;
+    if (!key) return;
+    e.preventDefault();                          // no scrolling
+    if (!e.repeat) press(key);                   // a held key repeats faster than the goggles take presses
+  }
+  /** The keys go to the picture at once: a click there to focus it would press OK. */
+  async function controlChanged() {
+    await rendered();
+    if (controlling) canvas?.focus({ preventScroll: true });
   }
 
   async function start() {
@@ -203,12 +220,14 @@
   {/if}
   {#if snap}<CastHealth {snap} />{/if}
   <canvas bind:this={canvas} class:hidden={!cast} class:controlling aria-label="The goggles' video"
-    onpointerdown={pointerDown} onpointerup={pointerUp} onpointercancel={() => { down = null; }} oncontextmenu={contextMenu}></canvas>
+    onpointerdown={pointerDown} onpointerup={pointerUp} onpointercancel={() => { down = null; }} oncontextmenu={contextMenu}
+    onmouseup={mouseUp} onkeydown={keyDown} tabindex={controlling ? 0 : undefined}></canvas>
   {#if controllable}
-    <label class="small"><input type="checkbox" bind:checked={control} /> Control the goggles (experimental)</label>
+    <label class="small"><input type="checkbox" bind:checked={control} onchange={controlChanged} /> Control the goggles (experimental)</label>
     {#if control}
       <p class="small muted">
-        On the picture: swipe up, down, left or right to push the joystick that way, click for OK, right-click for Back.
+        On the picture: swipe up, down, left or right to push the joystick that way, click for OK, right-click or the mouse's Back button for Back.
+        With the picture focused: arrow keys, Enter for OK, Backspace for Back.
         These are real button presses, also in flight.
       </p>
       <div class="small mono" role="status">{keyNote}</div>
