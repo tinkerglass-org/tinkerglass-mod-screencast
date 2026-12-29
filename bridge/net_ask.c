@@ -45,14 +45,14 @@ int conf_value(const char *text, const char *key, char *out, size_t n) {
     return 0;
 }
 
-/* ours, with the network mod's run dir and config instead of Screen Cast's */
+/* ours, with core.network's run dir and config instead of Screen Cast's */
 static char **child_env(void) {
     static char mod[] = "TG_MOD_ID=" TG_NETWORK_MOD;
     static char run[400], cfg[400];
     const char *root = getenv("TG_RUN_ROOT"), *cf = getenv("TG_CONFIG_FILE");
     snprintf(run, sizeof run, "TG_RUN_DIR=%s/" TG_NETWORK_MOD, root && *root ? root : TG_PATH_RUN);
-    if (cf && *cf && strrchr(cf, '/')) snprintf(cfg, sizeof cfg, "TG_CONFIG_FILE=%.*s/" TG_NETWORK_MOD ".conf", (int)(strrchr(cf, '/') - cf), cf);
-    else snprintf(cfg, sizeof cfg, "TG_CONFIG_FILE=%s/" TG_NETWORK_MOD ".conf", TG_PATH_CONFIG);
+    if (cf && *cf && strrchr(cf, '/')) snprintf(cfg, sizeof cfg, "TG_CONFIG_FILE=%.*s/" TG_NETWORK_ID ".conf", (int)(strrchr(cf, '/') - cf), cf);
+    else snprintf(cfg, sizeof cfg, "TG_CONFIG_FILE=%s/" TG_NETWORK_ID ".conf", TG_PATH_CONFIG);
     int n = 0;
     while (environ[n]) n++;
     char **env = calloc((size_t)n + 4, sizeof *env);

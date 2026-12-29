@@ -17,7 +17,7 @@ picture:  --source=liveview     the drone's video with the OSD, H.264 (default)
 output:   an ffplay window (default), --out=FILE, --stdout, or --tcp[=PORT] (127.0.0.1, ${TCP_PORT})
 
   tg run screencast --find [--discovery-port=PORT]   print HOST:PORT of the bridge on the network
-  tg run screencast --serve [--adb] [--serial=S]     start the bridge on the Network mod's link
+  tg run screencast --serve [--adb] [--serial=S]     start the bridge on core.network's link
   tg run screencast --stop [--adb] [--serial=S]      stop the running bridge
 `;
 

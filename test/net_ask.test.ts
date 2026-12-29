@@ -1,5 +1,5 @@
-// The bridge's side of the network mod's CLI contract (bridge/net_ask.c), against the network program
-// itself built for the host with its dry run (mods/network/test).
+// The bridge's side of core.network's CLI contract (bridge/net_ask.c), against its program
+// built for the host with its dry run (device/core/network/test).
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -12,7 +12,7 @@ const { after, before, test } = linuxC;
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SDK = resolve(HERE, "../../../device/sdk");
-const NET = resolve(HERE, "../../network/src");
+const NET = resolve(HERE, "../../../device/core/network/src");
 const TMP = mkdtempSync(join(tmpdir(), "net-ask-"));
 const ASK = join(TMP, "ask");
 const PROGRAM = join(TMP, "network");
@@ -32,7 +32,7 @@ function goggles(networkConf: string) {
   writeFileSync(join(root, "dry/hostapd_cli"), "state=ENABLED\n");
   mkdirSync(join(root, "run/screencast"), { recursive: true });
   mkdirSync(join(root, "config"), { recursive: true });
-  writeFileSync(join(root, "config/network.conf"), networkConf);
+  writeFileSync(join(root, "config/core.network.conf"), networkConf);
   // the bridge's own environment, as tgd sets it for Screen Cast
   const env = {
     PATH: process.env.PATH, TG_NETWORK_BIN: PROGRAM, TG_RUN_ROOT: join(root, "run"), TG_RUN_DIR: join(root, "run/screencast"),
@@ -43,7 +43,7 @@ function goggles(networkConf: string) {
     assert.equal(r.status, 0, r.stderr.toString());
     return r.stdout.toString().trim();
   };
-  const network = (...args: string[]) => execFileSync(PROGRAM, args, { env: { ...env, TG_RUN_DIR: join(root, "run/network"), TG_CONFIG_FILE: join(root, "config/network.conf") }, encoding: "utf8" });
+  const network = (...args: string[]) => execFileSync(PROGRAM, args, { env: { ...env, TG_RUN_DIR: join(root, "run/network"), TG_CONFIG_FILE: join(root, "config/core.network.conf") }, encoding: "utf8" });
   return { root, ask, env, network };
 }
 

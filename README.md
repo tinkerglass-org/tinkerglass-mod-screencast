@@ -1,6 +1,6 @@
 # Screen Cast
 
-The drone's video on a PC, over USB or the network (Wi-Fi, through the Network mod), from one of two sources:
+The drone's video on a PC, over USB or the network (Wi-Fi, through core.network), from one of two sources:
 
 - **liveview** (default): the stream the goggles already encode for the phone app: the drone's
   video composited with the OSD, H.264 1920x1080, taken from DJI's media data service and
@@ -117,16 +117,15 @@ them rather than a fake one.
 
 ## Over the network
 
-The link is the [Network mod](https://github.com/tinkerglass-org/tinkerglass-mod-network/blob/main/README.md)'s (Screen Cast requires it: a build or install
-of Screen Cast carries it), and the Network switch is the only thing that turns it on: switch Network
-on first (More → tinkerglass → Mods → Network, then OK on the switch at the top of its page; its Mode
+The link is [core.network](https://github.com/tinkerglass-org/tinkerglass/blob/main/device/core/network/README.md)'s (Screen Cast requires it, for the Goggles 3), and the Network switch is the only thing that turns it on: switch Network
+on first (the web app's More tab, or More → tinkerglass → Mods → Network on the goggles, then OK on the switch at the top of its page; its Mode
 setting picks hotspot or join), then the Screen Cast switch on its own page.
 Screen Cast never starts a link and has no setting for one. When the link is up or coming up, the
 menu entry reads `network status` (waiting while the link is starting) and serves the same
 protocol as over USB (the wire format below, no new records) on TCP port `port` (47800) of the
 link's address instead of the USB interface. With the Network switch off, the menu entry streams over
 USB. Choosing the menu entry again stops the bridge (a watching PC gets DONE); the link stays up for
-you to switch off. When the Network mod no longer holds that link (taken down, replaced, or
+you to switch off. When core.network no longer holds that link (taken down, replaced, or
 given up to DJI's own Wi-Fi, which may keep the address), the bridge closes its listeners and
 ends the session. After 30 minutes without a casting PC or a discovery request on the link the
 bridge exits. A tap in the menu serves the network; a launch request (`tg run screencast` without
@@ -176,7 +175,7 @@ active and the bridge logs the reason; choose a free port instead.
   broadcast reaches no other), but it answers only requests that arrive on the link's interface and
   address; `discovery=0` closes it.
 - Host tests: `test/net.test.ts` (discovery and the listener), `test/net_client.test.ts` (the PC
-  side), `test/net_ask.test.ts` (reading the Network mod's link with `network status`, against its program); `test/bridge.test.ts` covers `--network` and `--stop`, `host/cli/test/serve.test.ts` the CLI side.
+  side), `test/net_ask.test.ts` (reading core.network's link with `network status`, against its program); `test/bridge.test.ts` covers `--network` and `--stop`, `host/cli/test/serve.test.ts` the CLI side.
 
 ## Wire format
 

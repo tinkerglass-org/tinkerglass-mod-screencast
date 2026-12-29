@@ -8,7 +8,7 @@ import { isIPv4 } from "node:net";
 import { networkInterfaces, type NetworkInterfaceInfo } from "node:os";
 import { DEFAULTS } from "../web/settings.ts";
 
-/** The Network mod's hotspot. */
+/** core.network's hotspot. */
 const AP_ADDRESS = "192.168.4.1";
 export const DISCOVERY_PORT = DEFAULTS.discoveryPort;
 const REQUEST = Buffer.from("TGD?");
