@@ -96,3 +96,17 @@ test("panel cast given up while the stream opens ends at once, and closes the st
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(closed, true, "the stream that opened after the cancel is closed");
 });
+
+test("panel cast sends a button press while it runs, and nothing after it ended", async () => {
+  const o = options();
+  const sent: string[] = [];
+  const send = o.client.stream.send;
+  o.client.stream.send = async (b) => { sent.push(String.fromCharCode(...b.subarray(4, 8))); await send(b); };
+  const cast = await startCast(o);
+  cast.press("OK");
+  await cast.stop();
+  cast.press("BACK");
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(sent.filter((t) => t === "KEY_").length, 1);
+  assert.ok(sent.indexOf("KEY_") < sent.indexOf("QUIT"));
+});

@@ -1,7 +1,7 @@
 <script lang="ts">
   // Screen Cast panel: the goggles' liveview or the drone's camera on this page, over a link
   // stream. The bridge is started through the control link, then the panel opens its stream.
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, onMount, tick as rendered } from "svelte";
   import type { PanelClient } from "#tg/panel";
   import Listeners from "./Listeners.svelte";
   import { startCast, type Cast } from "./panel-cast.ts";
@@ -10,8 +10,9 @@
   import { Health, type Snapshot } from "./health.ts";
   import { canDecodeH264, H264_UNSUPPORTED, H264Player } from "./player.ts";
   import { nv12Size, nv12ToRgba } from "./nv12.ts";
+  import { gestureKey, keyboardKey } from "./gesture.ts";
   import { portError } from "./settings.ts";
-  import { PIXFMT, type Format, type Info } from "./wire.ts";
+  import { PIXFMT, type Format, type Info, type Key } from "./wire.ts";
 
   let { client }: { client: PanelClient } = $props();
   const FORMAT_KEY = "tinkerglass.screencast.format";
@@ -29,6 +30,9 @@
   let note = $state("");
   let discovering = $state(false);
   let foundEndpoint = $state("");
+  // off again for every cast: a stray click must not press a button of goggles in flight
+  let control = $state(false);
+  let keyNote = $state("");
   let canvas: HTMLCanvasElement | undefined = $state();
   const health = new Health(true);
   let snap = $state<Snapshot | null>(null);
@@ -74,8 +78,56 @@
     }
   }
 
+  const controllable = $derived(!!cast && info?.pixfmt === PIXFMT.H264);
+  const controlling = $derived(controllable && control);
+  let down: { id: number; x: number; y: number } | null = null;
+
+  function press(key: Key) {
+    keyNote = `Sent ${key}`;
+    cast?.press(key);
+  }
+  function pointerDown(e: PointerEvent) {
+    // a second finger or button makes it no gesture of ours
+    if (!controlling || !e.isPrimary || e.button !== 0) { down = null; return; }
+    down = { id: e.pointerId, x: e.clientX, y: e.clientY };
+    canvas?.setPointerCapture(e.pointerId);      // a swipe may end outside the picture
+  }
+  function pointerUp(e: PointerEvent) {
+    const from = down;
+    if (from?.id !== e.pointerId) return;
+    down = null;
+    if (!controlling) return;
+    const key = gestureKey(e.clientX - from.x, e.clientY - from.y);
+    if (key) press(key);
+  }
+  function contextMenu(e: MouseEvent) {
+    if (!controlling) return;
+    e.preventDefault();
+    down = null;                                 // a long touch: its end is no click
+    press("BACK");
+  }
+  /** the mouse's own Back button: the browser goes back a page when it comes up, unless that is prevented */
+  function mouseUp(e: MouseEvent) {
+    if (!controlling || e.button !== 3) return;
+    e.preventDefault();
+    press("BACK");
+  }
+  function keyDown(e: KeyboardEvent) {
+    const key = controlling ? keyboardKey(e) : null;
+    if (!key) return;
+    e.preventDefault();                          // no scrolling
+    if (!e.repeat) press(key);                   // a held key repeats faster than the goggles take presses
+  }
+  /** The keys go to the picture at once: a click there to focus it would press OK. */
+  async function controlChanged() {
+    await rendered();
+    if (controlling) canvas?.focus({ preventScroll: true });
+  }
+
   async function start() {
     note = "";
+    control = false;
+    keyNote = "";
     if (format === "h264" && !h264Ok) { note = H264_UNSUPPORTED; return; }
     starting = true;
     health.reset();
@@ -87,6 +139,7 @@
         client, health,
         want: format === "h264" ? { format } : { format, scale, fps },
         onFrame: frame,
+        onKeyError: (why) => { keyNote = why; },
         onLog: (l) => console.info(`screencast: ${l}`),
         signal: pending.signal,
       });
@@ -166,7 +219,20 @@
     </p>
   {/if}
   {#if snap}<CastHealth {snap} />{/if}
-  <canvas bind:this={canvas} class:hidden={!cast} aria-label="The goggles' video"></canvas>
+  <canvas bind:this={canvas} class:hidden={!cast} class:controlling aria-label="The goggles' video"
+    onpointerdown={pointerDown} onpointerup={pointerUp} onpointercancel={() => { down = null; }} oncontextmenu={contextMenu}
+    onmouseup={mouseUp} onkeydown={keyDown} tabindex={controlling ? 0 : undefined}></canvas>
+  {#if controllable}
+    <label class="small"><input type="checkbox" bind:checked={control} onchange={controlChanged} /> Control the goggles (experimental)</label>
+    {#if control}
+      <p class="small muted">
+        On the picture: swipe up, down, left or right to push the joystick that way, click for OK, right-click or the mouse's Back button for Back.
+        With the picture focused: arrow keys, Enter for OK, Backspace for Back.
+        These are real button presses, also in flight.
+      </p>
+      <div class="small mono" role="status">{keyNote}</div>
+    {/if}
+  {/if}
   {#if format === "h264" && !h264Ok && !cast}<div class="small muted">{H264_UNSUPPORTED}</div>{/if}
   {#if note}<div class="small muted" role="status">{note}</div>{/if}
   {#if client.launchHost}
@@ -183,4 +249,6 @@
   label { display: inline-flex; gap: 6px; align-items: center; }
   .hidden { display: none; }
   canvas { max-width: 100%; height: auto; border: 1px solid var(--line, #333); border-radius: 6px; background: #000; }
+  /* a swipe on a touch screen must not scroll the page */
+  canvas.controlling { cursor: pointer; touch-action: none; user-select: none; }
 </style>
